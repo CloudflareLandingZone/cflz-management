@@ -17,9 +17,6 @@ module "schema" {
   rule_sets       = local.rule_sets_as_given
 }
 
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-zerotrust/cloudflare"
-#   version = "1.0.0"
 module "zerotrust" {
   source  = "CloudflareLandingZone/lz-zerotrust/cloudflare"
   version = "1.0.0"

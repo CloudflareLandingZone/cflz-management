@@ -329,8 +329,9 @@ variable "default_bot_management" {
     Free ones, which is the intended behaviour but is worth knowing before you
     set it.
 
-    See ../../../modules/zone_rules/variables.tf for the per-field plan
-    requirements.
+    See the lz-zone-rules module's variables.tf
+    (https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-zone-rules)
+    for the per-field plan requirements.
   EOT
 }
 

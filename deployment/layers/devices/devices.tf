@@ -9,10 +9,6 @@
 # network - with nothing in the gateway layer's plan to show it.
 #
 # One module instance per account.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-device-profiles/cloudflare"
-#   version = "1.0.0"
 module "device_profiles" {
   source  = "CloudflareLandingZone/lz-device-profiles/cloudflare"
   version = "1.0.0"

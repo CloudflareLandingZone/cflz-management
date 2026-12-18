@@ -6,10 +6,6 @@
 # the rule's inputs references a list module output (the rule needs only the
 # name, which comes from the variable), which is what lets preflight.tf assert on
 # the whole configuration at plan time instead of deferring to apply.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-bulk-redirect-list/cloudflare"
-#   version = "1.0.0"
 module "bulk_redirect_lists" {
   source  = "CloudflareLandingZone/lz-bulk-redirect-list/cloudflare"
   version = "1.0.0"

@@ -1,9 +1,5 @@
 # Cloudflare WAN: the GRE and IPsec tunnels between the customer's sites and
 # Cloudflare's edge, and the static routes that decide what goes down them.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-wan/cloudflare"
-#   version = "1.0.0"
 module "wan" {
   source  = "CloudflareLandingZone/lz-wan/cloudflare"
   version = "1.0.0"

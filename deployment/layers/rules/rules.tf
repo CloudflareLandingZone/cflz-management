@@ -3,10 +3,6 @@
 # Five modules rather than one, because Cloudflare treats each phase as a
 # separate entry-point ruleset with its own schema - and because a zone that
 # needs only cache rules should not carry state for the other four.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-cache-rules/cloudflare"
-#   version = "1.0.0"
 
 # http_request_cache_settings. Last matching rule wins in this phase, so the
 # order within each policy's cache_rules list is the order of precedence,

@@ -9,10 +9,6 @@
 # tunnel change cannot loosen a policy.
 #
 # One module instance per account. Its ID comes from accounts/<account>/account.tfvars.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-tunnel/cloudflare"
-#   version = "1.0.0"
 module "tunnel" {
   source  = "CloudflareLandingZone/lz-tunnel/cloudflare"
   version = "2.0.0"

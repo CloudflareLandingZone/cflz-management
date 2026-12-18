@@ -3,10 +3,6 @@
 # DNS policies scope to a location by key, so the location lives beside them.
 # preflight.tf holds the one rule no single instance can see: an account has
 # one default location.
-#
-# Downstream deployments pin a Terraform Registry release instead of the placeholder:
-#   source  = "CloudflareLandingZone/lz-dns-location/cloudflare"
-#   version = "1.0.0"
 module "dns_location" {
   source  = "CloudflareLandingZone/lz-dns-location/cloudflare"
   version = "1.0.0"

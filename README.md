@@ -1,14 +1,14 @@
 # Cloudflare Landing Zones (CFLZ)
 
-Enterprise-grade Infrastructure-as-Code (IaC) for managing multi-account, multi-zone Cloudflare footprints through a single set of standardised modules.
+Enterprise-grade Infrastructure-as-Code (IaC) for managing Cloudflare footprints through a single set of standardised modules.
 
-New here? The [Wiki](https://github.com/itsharryshelton/CloudflareLandingZone/wiki) has the task guides for operators who change configuration. Engineers changing the Terraform itself should start with [deployment/README.md](deployment/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+New here? The [Wiki](https://github.com/CloudflareLandingZone/cflz-management/wiki) has the task guides for operators who change configuration. Engineers changing the Terraform itself should start with [deployment/README.md](deployment/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Looking to quickly setup the code/repos in your Github? Check out my [Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager)
+This is the management repository: layers, account configuration and pipelines. The modules live in their own repositories in the [CloudflareLandingZone organisation](https://github.com/orgs/CloudflareLandingZone/repositories) and are published on the [Terraform Registry](https://registry.terraform.io/namespaces/CloudflareLandingZone). To start your own copy, use **Use this template** on GitHub, or the [Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager) to set it up in your GitHub organisation.
 
 ## Why a landing zone
 
-A Landing Zone is the agreed baseline an enterprise environment lands in before any workload arrives. Identity, network topologies, security posture, naming conventions, and guardrails are decided once and enforced universally. Without one, every environment becomes an ad-hoc build, creating configuration drift and audit blind spots.
+A Landing Zone is the agreed baseline an environment uses before any workload arrives. Identity, network topologies, security posture, naming conventions, and guardrails are decided once and enforced universally. Without one, every environment becomes an ad-hoc build, creating configuration drift and audit blind spots.
 
 Azure Landing Zones (ALZ) established this standard for cloud adoption. CFLZ applies the exact same enterprise architectural rigour to Cloudflare.
 
@@ -18,36 +18,7 @@ Azure Landing Zones (ALZ) established this standard for cloud adoption. CFLZ app
 - Declarative State & Drift Detection
 - Separation of Logic & Configuration
 
-<img width="2063" height="3381" alt="CFLZ" src="https://images.harryshelton.com/CFLZ.png" />
-
-## Case Study: Real Customer Deployment
-
-CFLZ runs in production. The figures below come from a live deployment for one customer.
-
-**Customer type:** Global Education Provider
-
-| Outcome                                                          | Result   |
-| ------------------------------------------------------------------| ----------|
-| Domains codified, all managed in code                            | 250+     |
-| Apps behind Cloudflare One Access, with Entra ID sync and SCIM   | 45+      |
-| Gateway policies deployed and managed for endpoints              | 17       |
-| Legacy redirects preserved and modernised to Bulk Redirects      | 82,000+  |
-| Dev to production go-live for the first major brand              | ~7 weeks |
-| Isolated layers (12 in use, 8 ready for future use)              | 20       |
-| Versioned CI/CD deployments in the first 10 weeks                | 118      |
-
-**Core features in use via CFLZ:** DNS, WAF, Cloudflare One Access, Cloudflare One Gateway, Workers, R2, Bulk Redirects.
-
-### Why it works
-
-- **Zones are data, not directories:** Every domain is a `for_each` entry in `.tfvars`. Onboarding a domain is a configuration edit against code that already exists, so the fleet grows without the code growing with it.
-- **Small, isolated changes ship often:** Each layer has its own state file, its own scoped token and its own approval gate. A WAF change cannot touch DNS or Access, so 118 deployments in 10 weeks did not mean 118 chances to break the whole estate.
-- **Unused layers cost nothing until needed:** The 8 layers not yet in use sit ready. Switching on a product is a matter of adding its `.tfvars` and environment, not designing a new build.
-- **Governance is decided once:** Access, Gateway and the WAF baseline are set at platform level and inherited by every zone, so every new app and domain lands with the same posture as the first.
-
-## Architectural Framework
-
-CFLZ is designed to be similar to the Microsoft Cloud Adoption Framework (CAF), adapting it to the Cloudflare edge ecosystem, because it is a tried and tested method, but also allows Azure Architects to quickly understand and adopt a Cloudflare Landing Zone's Structure.
+--------------------------------
 
 ### Platform Landing Zone (Account Governance)
 
@@ -71,17 +42,16 @@ Each web application, microservice, or domain operates inside a dedicated Applic
 CFLZ abstracts infrastructure logic away from customer data, allowing onboarding or DNS modifications to occur strictly as configuration edits.
 
 ```text
-├── modules/                   # Agnostic building blocks (flat arguments, real IDs)
 ├── deployment/
 │   ├── layers/                # Fleet-shaped orchestrators calling baseline modules
 │   └── accounts/              # Customer & account configuration (.tfvars live here)
 ```
 
-- modules/: Agnostic, reusable modules that know nothing about specific accounts or API keys.
+- Modules: agnostic, reusable building blocks that know nothing about specific accounts or API keys. Each lives in its own `terraform-cloudflare-lz-<module>` repository and is consumed from the Terraform Registry.
 - deployment/layers/: Top-level orchestration layers that compose modules into complete environments.
 - deployment/accounts/: The only directory operators edit. Contains .tfvars per Cloudflare account.
 
-## Decoupled Layer Architecture & Blast Radius Containment
+## Decoupled Layer Architecture
 
 Monolithic Terraform states create catastrophic blast radius vulnerabilities within enterprise edge environments. CFLZ resolves this by decomposing infrastructure into discrete, decoupled layers - each managing independent state files, dedicated pipeline tokens, and distinct operational lifecycles.
 
@@ -125,9 +95,9 @@ Apply order is not this grouping. `account_governance` applies first and alone, 
 - **Targeted Blast Containment:** Security controls, routing configurations, and identity policies can be reviewed, tested, and promoted independently, aligning Cloudflare operations with enterprise Zero Trust and Microsoft Cloud Adoption Framework (CAF) governance principles.
 
 
-## Deployment & Multi-Tenant Model
+## Deployment
 
-While the repository supports standalone deployments out of the box, enterprise environments should follow two core architectural patterns:
+Environments should follow two core architectural patterns:
 
 ### 1. Isolated Per-Customer Repositories
 
@@ -138,7 +108,7 @@ Do not run multiple customers inside a single repository directory. Managing mul
 
 ### 2. Externalised Versioned Modules
 
-While `modules/` sits inside this repository so a module and the layer that calls it change together, production environments should reference released, versioned modules. Every module is published on the [Terraform Registry](https://registry.terraform.io/namespaces/CloudflareLandingZone), pinned to an exact version:
+Layers reference released, versioned modules, never module source in this repository. Every module is published on the [Terraform Registry](https://registry.terraform.io/namespaces/CloudflareLandingZone), and every layer pins an exact version:
 
 ```hcl
 module "dns" {
@@ -155,17 +125,17 @@ module "dns" {
 }
 ```
 
-This guarantees that changes on `main` do not automatically alter live infrastructure until a customer explicitly bumps their module version in their deployment layer. Pin an exact version rather than a range: Terraform's lock file records providers, not modules, so a range would take a new module release on the next `terraform init`. When the [Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager) seeds a deployment repository it rewrites every layer's `source` to one of these forms - the Registry with `-ModuleSourceStyle registry`, or by default the module repositories it publishes, named `terraform-cloudflare-lz-<module>` in kebab-case (`modules/dns_records` becomes `terraform-cloudflare-lz-dns-records`).
+This guarantees that changes on `main` do not automatically alter live infrastructure until a customer explicitly bumps their module version in their deployment layer. Pin an exact version rather than a range: Terraform's lock file records providers, not modules, so a range would take a new module release on the next `terraform init`. This repository uses the Registry form. To use your own private copies of the modules instead, point each `source` at your fork of its `terraform-cloudflare-lz-<module>` repository and set up `modules-auth` (see [.github/workflows/README.md](.github/workflows/README.md)).
 
-## Architectural Decisions: CFLZ vs Cloudflare Guidance
+## CFLZ vs Cloudflare Guidance
 
 Cloudflare's official Terraform best practices recommend organising configurations strictly by **Account > Zone > Product** (e.g., `account_a/zone_a/dns/`) and explicitly advise operators to *"Avoid modules (or use them sparingly)"*. While adequate for simple setups with a handful of domains, that layout collapses under enterprise and MSP operational demands. CFLZ deliberately takes an alternative architectural route.
 
 ### 1. Resolving Cloudflare's "Avoid Modules" Dilemma
 
-Cloudflare’s official documentation warns against modules primarily because teams often create monolithic, polymorphic abstractions that hide critical security and network behaviours behind complex ternary operators and unpinned local paths. When a shared monolithic module changes internally, dependent resources can be unexpectedly altered or recreated.
+Cloudflare’s official documentation warns against modules primarily because teams often create monolithic, polymorphic abstractions that hide critical security and network behaviours behind complex operators and unpinned paths. When a shared monolithic module changes internally, dependent resources can be unexpectedly altered or recreated.
 
-CFLZ's production model-using dedicated repositories with isolated scopes and immutable SemVer tags-directly resolves Cloudflare's critique:
+CFLZ's production model-using dedicated repositories with isolated scopes and immutable SemVer tags-directly resolves this:
 
 - **Interface Stability:** Breaking changes to a module (such as modifying required inputs or altering resource addressing that triggers recreation) cannot reach target customer environments without an explicit, intentional tag bump in the layer's `.tf` file.
 - **Independent Lifecycle:** An update to `terraform-cloudflare-lz-waf` does not alter the checksum or state lifecycle of `terraform-cloudflare-lz-dns`.
@@ -174,11 +144,11 @@ CFLZ's production model-using dedicated repositories with isolated scopes and im
 > [!IMPORTANT]
 > **Enforce GitHub Tag Protection & Commit-Pinned Sources:** In a production implementation (as opposed to this upstream template repository), each module should reside in its own dedicated repository. Operators must configure **GitHub Tag Protection Rules** on module repositories to guarantee that release tags cannot be overwritten or deleted. For maximum immutability, layers should reference tagged releases or commit SHAs.
 
-### 2. Fleet Orchestration vs Zone Directory Duplication
+### 2. Orchestration vs Zone Directory Duplication
 
 Cloudflare's recommended structure treats each zone as a filesystem directory containing duplicate `.tf` files. For an enterprise or MSP managing 50+ zones across multiple accounts, this leads to hundreds of redundant files: bumping a provider version or adjusting a baseline setting requires edits across dozens of directories.
 
-CFLZ inverts this relationship:
+CFLZ inverts this:
 - **Product Layers as Root Orchestrators:** Code lives once under `deployment/layers/<product>/`.
 - **Zones as Data Declarations:** Zones are managed as entries (`for_each` maps) inside `deployment/accounts/<account>/*.tfvars`.
 - **Targeted Operations Without Monoliths:** Unlike monolithic workspaces, layers can be targeted individually in CI/CD pipelines (`tf-matrix.sh`), ensuring fast execution, discrete plans, and an isolated blast radius per product.
@@ -216,12 +186,12 @@ CFLZ uses GitHub Actions driven strictly by GitOps workflows. Terraform is execu
 
 | Document                                                   | For                                                                              |
 | ------------------------------------------------------------| ----------------------------------------------------------------------------------|
-| [Wiki](https://github.com/itsharryshelton/CloudflareLandingZone/wiki) | Task guides for operators: adding a zone, a record, a WAF rule, a bucket |
+| [Wiki](https://github.com/CloudflareLandingZone/cflz-management/wiki) | Task guides for operators: adding a zone, a record, a WAF rule, a bucket |
 | [VARIABLES_AND_SECRETS.md](VARIABLES_AND_SECRETS.md)       | Quick reference: every GitHub variable, secret and environment to set, per layer |
 | [deployment/README.md](deployment/README.md)               | How layers and accounts fit together, and each layer's inputs and guardrails    |
 | [.github/workflows/README.md](.github/workflows/README.md) | Pipeline, environments, token scopes, security notes                             |
 | [CONTRIBUTING.md](CONTRIBUTING.md)                         | Changing the Terraform rather than the configuration                             |
-| [modules/README.md](modules/README.md)                     | What the modules are, the rules for calling and writing one, and how they are published |
+| [Module repositories](https://github.com/orgs/CloudflareLandingZone/repositories) | One repository per module, each with a generated README of its inputs and outputs |
 | [deployment/layers/d1/migrations/README.md](deployment/layers/d1/migrations/README.md) | D1 schema migrations: naming, and how the pipeline applies them |
 | [deployment/layers/workers/data/kv/README.md](deployment/layers/workers/data/kv/README.md) | KV data: what Terraform owns, and bulk datasets loaded after apply |
 | [deployment/layers/origin_pulls/ca/README.md](deployment/layers/origin_pulls/ca/README.md) | The vendored Cloudflare Origin Pull CA, and refreshing it |

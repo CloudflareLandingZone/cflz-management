@@ -5,10 +5,6 @@
 # ENTERPRISE ONLY
 #
 # One module instance per job.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-logpush-job/cloudflare"
-#   version = "1.0.0"
 module "logpush_jobs" {
   source  = "CloudflareLandingZone/lz-logpush-job/cloudflare"
   version = "1.0.0"

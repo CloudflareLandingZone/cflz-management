@@ -1,6 +1,6 @@
 # `deployment` - the deployment template
 
-Everything you edit lives here. The modules under [../modules/](../modules/) stay agnostic: flat arguments, real IDs, one resource group each, no knowledge of accounts, keys or profiles. You should avoid editing ".tf" files directly within target environments, as this repository follows an upstream and downstream architectural pattern. You maintain your canonical template repository, which is then copied or forked to target customer repositories where edits are restricted to `.tfvars` files. Any modifications to `.tf` orchestrators or underlying modules should take place in the upstream repository first, before being propagated downstream.
+Everything you edit lives here. The modules, each in its own [`terraform-cloudflare-lz-<module>` repository](https://github.com/orgs/CloudflareLandingZone/repositories), stay agnostic: flat arguments, real IDs, one resource group each, no knowledge of accounts, keys or profiles. You should avoid editing ".tf" files directly within target environments, as this repository follows an upstream and downstream architectural pattern. You maintain your canonical template repository, which is then copied or forked to target customer repositories where edits are restricted to `.tfvars` files. Any modifications to `.tf` orchestrators or underlying modules should take place in the upstream repository first, before being propagated downstream.
 
 ## Directory Structure
 
@@ -66,7 +66,7 @@ deployment/
 
 Each layer is a root module with its own state file, holding `terraform.tf`, `providers.tf`, `variables.tf`, `locals*.tf`, one `<subject>.tf`, `preflight.tf`, `outputs.tf` and its own `defaults.auto.tfvars` where platform baselines apply. Where they apply, a layer also carries `zone_lookup.tf` (or another `*_lookup.tf`) for the names it resolves through the API, `tags.tf` for [resource tags](../.github/workflows/README.md#resource-tags), `tier.tf` for a declared apply tier, and `imports.tf` for adopting what already exists at Cloudflare. `zerotrust` also has a `modules/schema` directory, a local child module that holds the Access rule set type once, and a `tests/` directory of offline `terraform test` files; see [CONTRIBUTING.md](../CONTRIBUTING.md#module-conventions).
 
-Upstream, a layer's `module` blocks point at [../modules/](../modules/), except `dns`, `gateway`, `lists`, `rules`, `turnstile` and `waf`, which point at a placeholder `git::https://github.com/Your-Org/cloudflare-platform-modules//<module>`. Most blocks carry a commented example of the pinned form, from the Terraform Registry. In a deployment repository, every `source` has to name a released module: its Registry address with an exact `version`, or a published module repository at a `?ref=` tag. The Release Manager rewrites them when it seeds one.
+Every `module` block sources a released module from the Terraform Registry, `CloudflareLandingZone/lz-<module>/cloudflare`, pinned to an exact `version`. The module code lives in its own `terraform-cloudflare-lz-<module>` repository, not here. To take a module release, bump that `version` in a pull request of its own. To use private forks of the modules instead, point `source` at a fork at a `?ref=` tag and set up [modules-auth](../.github/workflows/README.md#reading-the-private-modules-repository).
 
 Layers are named after the Cloudflare product they manage, with no artificial numeric prefixes in directory names. Instead, execution ordering is determined by real infrastructure dependencies and enforced through a sequential multi-tier pipeline model.
 
@@ -750,7 +750,7 @@ A firewall check with `enabled = false` always fails the plan: it passes only de
 
 ## Devices (Cloudflare One Client)
 
-The `devices` layer manages what the Cloudflare One Client (WARP) does on each device, through [`modules/device_profiles`](../modules/device_profiles/): the account-wide device settings, the default device profile, custom profiles that override it for a matched set of devices, their split tunnels, and their Local Domain Fallback lists. It is account-scoped and reads no zone.
+The `devices` layer manages what the Cloudflare One Client (WARP) does on each device, through the [`device_profiles`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-device-profiles) module: the account-wide device settings, the default device profile, custom profiles that override it for a matched set of devices, their split tunnels, and their Local Domain Fallback lists. It is account-scoped and reads no zone.
 
 It is its own layer because a device profile decides what reaches Gateway at all. Traffic a split tunnel excludes is never evaluated by any DNS, network or HTTP policy and never logged, and with the Gateway proxy off in device settings, no network or HTTP policy sees device traffic - while the `gateway` layer's plan, and the dashboard, still show every policy as enforced. Its token holds the same `Zero Trust:Edit` as `gateway` and `device_posture`; the separation is of state and of review.
 
@@ -1113,9 +1113,9 @@ Three kinds of Zero Trust object that policies point at live in this layer too, 
 
 | Variable | Module | Read by |
 |---|---|---|
-| `gateway_lists` | [`zerotrust_list`](../modules/zerotrust_list/) | `domain_list_keys`, `host_list_keys`, `sni_domain_list_keys`, `sni_host_list_keys`, `url_list_keys`, `destination_ip_list_keys`, `source_ip_list_keys` under `match`, and `identity.user_email_list_keys` |
-| `gateway_dlp_profiles` | [`dlp_profile`](../modules/dlp_profile/) | `match.dlp_profile_keys`, and `gateway_dlp_profile_keys` for the baseline DLP rule |
-| `gateway_dns_locations` | [`dns_location`](../modules/dns_location/) | `match.dns_location_keys`, on `dns` policies only |
+| `gateway_lists` | [`zerotrust_list`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-zerotrust-list) | `domain_list_keys`, `host_list_keys`, `sni_domain_list_keys`, `sni_host_list_keys`, `url_list_keys`, `destination_ip_list_keys`, `source_ip_list_keys` under `match`, and `identity.user_email_list_keys` |
+| `gateway_dlp_profiles` | [`dlp_profile`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-dlp-profile) | `match.dlp_profile_keys`, and `gateway_dlp_profile_keys` for the baseline DLP rule |
+| `gateway_dns_locations` | [`dns_location`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-dns-location) | `match.dns_location_keys`, on `dns` policies only |
 
 ```hcl
 gateway_lists = {
@@ -1674,7 +1674,7 @@ Each entry creates one monitor, one pool named `<lb_hostname>-pool`, and one loa
 
 Authenticated Origin Pulls (AOP) is mutual TLS between the Cloudflare edge and the origin. The edge presents a client certificate on the origin connection, and an origin configured to verify it stops serving anything that did not arrive through Cloudflare - closing the hole that a WAF rule cannot, where an attacker who has learned the origin IP address connects to it directly and bypasses every edge control.
 
-Managed by the `origin_pulls` layer, which calls [`modules/authenticated_origin_pulls`](../modules/authenticated_origin_pulls/) once per zone. It is split from `zones` for two reasons. Its state holds private keys, and putting them in the state that also owns every zone would make the most sensitive state in the repository the one most people need to plan against. And its token needs `SSL and Certificates:Edit` but must hold neither `Zone:Edit` nor `DNS:Edit` - an identity the origin trusts, combined with the ability to repoint a hostname, is a materially bigger prize than either alone.
+Managed by the `origin_pulls` layer, which calls the [`authenticated_origin_pulls`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-authenticated-origin-pulls) module once per zone. It is split from `zones` for two reasons. Its state holds private keys, and putting them in the state that also owns every zone would make the most sensitive state in the repository the one most people need to plan against. And its token needs `SSL and Certificates:Edit` but must hold neither `Zone:Edit` nor `DNS:Edit` - an identity the origin trusts, combined with the ability to repoint a hostname, is a materially bigger prize than either alone.
 
 ### Two scopes
 
@@ -1772,7 +1772,7 @@ Edge mTLS in the other direction - client certificates presented *by visitors to
 
 ## Certificates
 
-Edge and origin TLS certificates, managed by the `certificates` layer, which calls [`modules/certificates`](../modules/certificates/) once per zone. Five things, each optional per zone, and a zone or part left out is left as Cloudflare has it:
+Edge and origin TLS certificates, managed by the `certificates` layer, which calls the [`certificates`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-certificates) module once per zone. Five things, each optional per zone, and a zone or part left out is left as Cloudflare has it:
 
 | Part | Resource | What it is |
 |---|---|---|
@@ -1950,7 +1950,7 @@ Embedding the sitekey, calling `/siteverify`, and storing the secret in the back
 
 ## Pages
 
-The `pages` layer manages Cloudflare Pages projects - static and Jamstack front ends - through [`modules/pages_project`](../modules/pages_project/), once per project. It declares the project, its Git source and branch deployment rules, its per-environment bindings and env vars, and its custom domains, including the proxied CNAME behind each. It is its own layer rather than part of `workers`: Pages has its own permission group, and the token that can change what a site serves should not also be able to rewrite the Workers in front of the API that site calls.
+The `pages` layer manages Cloudflare Pages projects - static and Jamstack front ends - through the [`pages_project`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-pages-project) module, once per project. It declares the project, its Git source and branch deployment rules, its per-environment bindings and env vars, and its custom domains, including the proxied CNAME behind each. It is its own layer rather than part of `workers`: Pages has its own permission group, and the token that can change what a site serves should not also be able to rewrite the Workers in front of the API that site calls.
 
 ```hcl
 # accounts/account_a/pages.tfvars
@@ -2030,7 +2030,7 @@ A project name is unique per account, so applying against a project created in t
 
 ## AI Gateway
 
-The `ai_gateway` layer manages Cloudflare AI Gateway through [`modules/ai_gateway`](../modules/ai_gateway/), once per gateway. A gateway is a proxy between an application and its AI providers: it logs, caches, rate limits and applies DLP, guardrails and spend limits to every request sent through it, and its dynamic routes choose a model per request. It is account-scoped and attached to no zone - a client reaches it by URL - so the layer reads nothing and nothing reads it.
+The `ai_gateway` layer manages Cloudflare AI Gateway through the [`ai_gateway`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-ai-gateway) module, once per gateway. A gateway is a proxy between an application and its AI providers: it logs, caches, rate limits and applies DLP, guardrails and spend limits to every request sent through it, and its dynamic routes choose a model per request. It is account-scoped and attached to no zone - a client reaches it by URL - so the layer reads nothing and nothing reads it.
 
 ```hcl
 # accounts/account_a/ai_gateway.tfvars
@@ -2075,7 +2075,7 @@ The API changes a route's elements by creating a new version and deploying it, a
 
 ### Adopting gateways that already exist
 
-A gateway ID is unique per account, so applying against one created in the dashboard fails rather than duplicating it. `layers/ai_gateway/imports.tf` carries the API queries and commented `import` blocks for gateways (`<account_id>/<gateway_id>`) and routes (`<account_id>/<gateway_id>/<route_id>`). Read it first: spend limit rules must keep their existing IDs as their keys, a route must be imported only with its elements copied exactly, and a gateway switched to Unified Billing in the dashboard is switched back by the first apply that changes it. An adopted gateway that already uses BYOK must also set `secrets_store_id`, or the apply unlinks its store - that one is in the variable's description in `modules/ai_gateway`, not in `imports.tf`. `default` is the gateway Cloudflare creates on its own, and on most accounts it has to be imported rather than declared.
+A gateway ID is unique per account, so applying against one created in the dashboard fails rather than duplicating it. `layers/ai_gateway/imports.tf` carries the API queries and commented `import` blocks for gateways (`<account_id>/<gateway_id>`) and routes (`<account_id>/<gateway_id>/<route_id>`). Read it first: spend limit rules must keep their existing IDs as their keys, a route must be imported only with its elements copied exactly, and a gateway switched to Unified Billing in the dashboard is switched back by the first apply that changes it. An adopted gateway that already uses BYOK must also set `secrets_store_id`, or the apply unlinks its store - that one is in the variable's description in the `ai_gateway` module, not in `imports.tf`. `default` is the gateway Cloudflare creates on its own, and on most accounts it has to be imported rather than declared.
 
 ### Governing defaults
 
@@ -2097,7 +2097,7 @@ A gateway ID is unique per account, so applying against one created in the dashb
 
 ## Notifications
 
-The `notifications` layer manages Cloudflare Notifications through [`modules/notifications`](../modules/notifications/): the policies that decide which events - a Universal SSL failure, an HTTP DDoS attack, an origin error spike, a Cloudflare incident - are sent where, and the webhook destinations they send to. It is account-scoped, as Cloudflare's alerting is: a policy about a zone names the zone in its filters rather than being attached to it, so the layer reads a zone only for a policy that names a `zone_key`.
+The `notifications` layer manages Cloudflare Notifications through the [`notifications`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-notifications) module: the policies that decide which events - a Universal SSL failure, an HTTP DDoS attack, an origin error spike, a Cloudflare incident - are sent where, and the webhook destinations they send to. It is account-scoped, as Cloudflare's alerting is: a policy about a zone names the zone in its filters rather than being attached to it, so the layer reads a zone only for a policy that names a `zone_key`.
 
 ```hcl
 # accounts/account_a/notifications.tfvars
@@ -2163,23 +2163,12 @@ In enterprise and MSP environments, onboarding an account or tenant should follo
 
 Managing multiple customers under one repository shares pipeline permissions, GitHub Environments, and R2 state access, exposing every tenant to a single operator mistake.
 
-To automate repository provisioning and downstream code delivery, use the [Cloudflare Landing Zone Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager):
+To provision a customer's repository, create it from this template - **Use this template** on [CloudflareLandingZone/cflz-management](https://github.com/CloudflareLandingZone/cflz-management), visibility **private** - in the customer's own GitHub organisation. Or let the [Cloudflare Landing Zone Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager) create and seed it; its README has the parameters.
 
-```powershell
-# Execute the Release Manager to provision an isolated deployment repository and versioned modules
-.\Invoke-CloudflareLandingZoneRelease.ps1 `
-    -TargetOwner "Org-Name" `
-    -Prefix "cflz" `
-    -DeploymentRepoName "{prefix}-deployment" `
-    -ModuleRepoPattern "terraform-cloudflare-lz-{module}" `
-    -UseUpstreamSource `
-    -Visibility "private"
-```
-
-The Release Manager automates:
-1. Creating dedicated private GitHub repositories under the target customer or organisation estate.
-2. Publishing the deployment orchestrator (`cflz-deployment`) and individual versioned modules (`terraform-cloudflare-lz-<module>`).
-3. Seeding the initial account configuration tree (`accounts/**`) whilst ensuring operator edits are preserved and never overwritten on future upstream releases.
+Either way, the customer's repository:
+1. Is private, in the customer's own organisation, with its own GitHub Environments and R2 state bucket.
+2. Consumes the modules from the public Terraform Registry at pinned versions, so it carries no module code and needs no access to the module repositories.
+3. Owns its account configuration tree (`deployment/accounts/**`) from then on. Template updates are taken deliberately, never pushed over operator edits.
 
 ### Onboarding Accounts within a Deployment Repository
 

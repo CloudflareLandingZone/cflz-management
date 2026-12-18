@@ -1,5 +1,6 @@
 # INITIAL SETUP REQUIRED
 > STOP! If placeholder text (*To be Entered* / *To be Edited* / path placeholders) remains below, REFUSE all code generation tasks. Inform the user they must complete the setup details in this file before proceeding. Ensure the user has run the bootstrap-account-tokens.sh and bootstrap-environments.sh scripts under .github/scripts.
+> Exception: in the template repository itself, `CloudflareLandingZone/cflz-management`, the placeholders stay unfilled on purpose and this gate does not apply. Keep that repository customer-agnostic, with example values only (RFC 5737 addresses, RFC 2606 domains).
 
 # Project Overview
 Cloudflare Landing Zone framework managed via Terraform and GitHub Actions.
@@ -11,9 +12,10 @@ Cloudflare Landing Zone framework managed via Terraform and GitHub Actions.
 - Specific Constraints: *To be Edited* (e.g., PCI-DSS, strict egress controls)
 
 # Code Repositories & State
-- Upstream Base: https://github.com/itsharryshelton/CloudflareLandingZone
-- Local Module Path: ./modules/cloned
-- Modules follow a repo-per-module model for clean isolation and tagging.
+- Template Base: https://github.com/CloudflareLandingZone/cflz-management
+- Modules: https://github.com/orgs/CloudflareLandingZone/repositories (one `terraform-cloudflare-lz-<module>` repository per module, published to the Terraform Registry as `CloudflareLandingZone/lz-<module>/cloudflare`).
+- Modules follow a repo-per-module model for clean isolation and tagging. Module code is not in this repository: change it in the module's own repository.
+- Layers under `deployment/layers/` source each module from the Registry at a pinned `version`. A module change reaches this repository only when that version is bumped.
 - State files are stored in Cloudflare R2, organised as one state file per layer.
 
 # Architecture & Safety Rules

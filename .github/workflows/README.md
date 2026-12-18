@@ -279,7 +279,7 @@ it alone.
 | -----------------------| -------------------------------------------------------| --------------------------------------------------------------|
 | `TF_BACKEND_BUCKET`   | `yourorg-cloudflare-platform-tfstate`                 | R2 bucket holding state, see [Remote state](#remote-state).  |
 | `TF_BACKEND_ENDPOINT` | `https://<state-account-id>.r2.cloudflarestorage.com` | S3-compatible R2 endpoint.                                   |
-| `MODULES_APP_ID`      | `1234567`                                             | App ID of the modules-reader GitHub App below. Not a secret. |
+| `MODULES_APP_ID`      | `1234567`                                             | App ID of the modules-reader GitHub App below. Not a secret. Only for private module forks. |
 
 ### Repository secrets
 
@@ -287,18 +287,15 @@ it alone.
 | ---------------------------| ----------------------------------------------------------------------------------|
 | `R2_ACCESS_KEY_ID`        | R2 API token, **Object Read & Write on this bucket only**.                       |
 | `R2_SECRET_ACCESS_KEY`    | Its secret.                                                                      |
-| `MODULES_APP_PRIVATE_KEY` | The modules-reader App's private key, PEM including the header and footer lines. |
+| `MODULES_APP_PRIVATE_KEY` | The modules-reader App's private key, PEM including the header and footer lines. Only for private module forks. |
 
 ### Reading the private modules repository
 
-A layer that sources its modules from a private repository needs this. A
-deployment whose layers source every module from the public Terraform Registry
-does not: set `modules-auth`'s `repository` default to `''` and the action skips
-itself, so the App, `MODULES_APP_ID` and `MODULES_APP_PRIVATE_KEY` are not
-needed. The Release Manager does that with `-ModuleSourceStyle registry`. Upstream,
-`dns`, `gateway`, `lists`, `rules`, `turnstile` and `waf` name
-`<org>/cloudflare-platform-modules`; the other layers use `../../../modules/`,
-which only this template repository has.
+Not needed by default. Every layer sources its modules from the public
+Terraform Registry and `modules-auth`'s `repository` default is `''`, so the
+action skips itself and the App, `MODULES_APP_ID` and `MODULES_APP_PRIVATE_KEY`
+do not have to exist. The rest of this section applies only if you point the
+layers at private forks of the `terraform-cloudflare-lz-<module>` repositories.
 `GITHUB_TOKEN` is scoped to this repository alone, so `terraform init` cannot
 clone a private module and fails with `could not read Username for 'https://github.com'`.
 
@@ -315,17 +312,14 @@ To create the App, once, at organisation level:
    account permissions and no write anywhere.
 3. Generate a private key, put the PEM in `MODULES_APP_PRIVATE_KEY`, and the App
    ID in `MODULES_APP_ID`.
-4. **Install the App on the modules repository only** - "Only select
-   repositories". [`modules-auth`](../actions/modules-auth/action.yml) mints its
-   token for one repository, its `repository` input (default
-   `cloudflare-platform-modules`), so an org-wide install buys nothing - and it
-   would let anyone holding the private key mint a token for every repository
-   in the org. The
-   [Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager)
-   publishes one repository per module instead (`terraform-cloudflare-lz-<module>`,
-   kebab-case). Sourcing from those, install the App on each of them and pass
-   them all to `modules-auth` as a comma-separated `repository`, at every call
-   site - no caller sets it today.
+4. **Install the App on the module repositories only** - "Only select
+   repositories", one per private module fork. Set the `repository` input's
+   default in [`modules-auth`](../actions/modules-auth/action.yml) to their
+   names, comma-separated (no call site sets it, so the default is what every
+   job uses). [`modules-auth`](../actions/modules-auth/action.yml) mints its
+   token for exactly those repositories, so an org-wide install buys nothing -
+   and it would let anyone holding the private key mint a token for every
+   repository in the org.
 
 A token is minted fresh per job, expires within the hour, and is revoked by the
 action's post step. Nothing is tied to an individual, so nobody leaving breaks
@@ -661,6 +655,10 @@ rolling GitHub issue** labelled `drift-detection`. It uses the same
 `<account>-plan` environment and read-only token as `terraform-plan.yml`, so it
 needs no new environment, token or secret. The job that writes the issue holds
 no Cloudflare credential, only a `GITHUB_TOKEN` with `issues: write`.
+
+The nightly run does nothing until the repository variable `TF_BACKEND_BUCKET`
+is set, so the template itself and a new copy still being set up stay quiet
+instead of failing every night. A manual run is never skipped.
 
 Each pair lands in one of three buckets:
 

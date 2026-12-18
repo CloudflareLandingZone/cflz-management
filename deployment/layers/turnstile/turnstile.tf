@@ -10,10 +10,6 @@
 # a form is protected depends on the sitekey pasted into the page and the secret
 # configured in the backend, and neither is visible from here. See outputs.tf
 # for the values to hand over, and imports.tf before a first apply.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-turnstile/cloudflare"
-#   version = "1.0.0"
 module "turnstile" {
   source  = "CloudflareLandingZone/lz-turnstile/cloudflare"
   version = "1.0.0"

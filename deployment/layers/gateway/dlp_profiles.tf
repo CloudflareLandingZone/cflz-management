@@ -4,10 +4,6 @@
 # policy name a profile by key, and the profile and the rule blocking on it
 # land together. Cloudflare's predefined profiles are not created here - they
 # exist on every account - and are still named by UUID.
-#
-# Downstream deployments pin a Terraform Registry release instead of the placeholder:
-#   source  = "CloudflareLandingZone/lz-dlp-profile/cloudflare"
-#   version = "1.0.0"
 module "dlp_profile" {
   source  = "CloudflareLandingZone/lz-dlp-profile/cloudflare"
   version = "1.0.0"

@@ -1,9 +1,10 @@
 # =============================================================================
-# Give the runner's `git` read access to the private modules repository.
+# Give the runner's `git` read access to private module repositories.
 #
-# Every layer under deployment/layers/ sources its modules from
-# <org>/cloudflare-platform-modules, which is private.
-# GITHUB_TOKEN is scoped to this repository alone, so without this
+# By default every layer sources its modules from the public Terraform
+# Registry and this action skips itself (see the end of this header). It is
+# only needed when the layers are repointed at private module repositories,
+# such as an organisation's own forks. GITHUB_TOKEN is scoped to this repository alone, so without this
 # `terraform init` falls through to interactive git auth and fails with
 # "could not read Username for 'https://github.com'".
 #
@@ -21,7 +22,7 @@
 # for a deployment released with `-ModuleSourceStyle registry`.
 # =============================================================================
 name: Authenticate to the private modules repository
-description: Mint a short-lived App token for cloudflare-platform-modules and teach git to use it.
+description: Mint a short-lived App token for private module repositories and teach git to use it. Skips itself when there are none.
 
 inputs:
   app-id:

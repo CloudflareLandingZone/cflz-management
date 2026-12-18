@@ -10,10 +10,6 @@
 # URL, the Run token its callers authenticate with, and any BYOK provider keys
 # in Secrets Store. See outputs.tf for the endpoints to hand over, and
 # imports.tf before a first apply against an account already using AI Gateway.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-ai-gateway/cloudflare"
-#   version = "1.0.0"
 module "ai_gateway" {
   source  = "CloudflareLandingZone/lz-ai-gateway/cloudflare"
   version = "1.0.0"

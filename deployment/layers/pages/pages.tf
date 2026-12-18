@@ -9,10 +9,6 @@
 # Access is deliberately not here. Protecting an internal portal is a zerotrust
 # layer change, made with that layer's token; the pages_access_applications
 # output is the hand-over, shaped to paste straight into zerotrust.tfvars.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-pages-project/cloudflare"
-#   version = "1.0.0"
 module "pages_project" {
   source  = "CloudflareLandingZone/lz-pages-project/cloudflare"
   version = "1.0.0"

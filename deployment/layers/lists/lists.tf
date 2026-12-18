@@ -1,8 +1,4 @@
 # Account-scoped Cloudflare Lists, one module instance per list.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-account-list/cloudflare"
-#   version = "1.0.0"
 module "account_list" {
   source  = "CloudflareLandingZone/lz-account-list/cloudflare"
   version = "1.0.0"

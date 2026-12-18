@@ -1,9 +1,5 @@
 # Object storage: one R2 bucket per entry, with its CORS, lifecycle, retention
 # and public hostname configuration.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-r2-bucket/cloudflare"
-#   version = "1.0.0"
 module "r2_buckets" {
   source  = "CloudflareLandingZone/lz-r2-bucket/cloudflare"
   version = "1.0.0"

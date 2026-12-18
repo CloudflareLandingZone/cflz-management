@@ -3,11 +3,6 @@
 # One module instance per account. Gateway is account-scoped - no zone is
 # involved - so there is no for_each here: the account is the run, and its ID
 # comes from accounts/<account>/account.tfvars.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review
-# root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-gateway/cloudflare"
-#   version = "1.0.0"
 module "gateway" {
   source  = "CloudflareLandingZone/lz-gateway/cloudflare"
   version = "1.1.0"

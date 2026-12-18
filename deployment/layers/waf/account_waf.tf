@@ -7,10 +7,6 @@
 #
 # The account entry points are singletons: this layer is the only one that may
 # declare them for http_request_firewall_custom and http_request_firewall_managed.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-account-waf/cloudflare"
-#   version = "1.0.0"
 module "account_waf" {
   source  = "CloudflareLandingZone/lz-account-waf/cloudflare"
   version = "1.0.0"
