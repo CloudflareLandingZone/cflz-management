@@ -87,8 +87,8 @@ jobs:
           failed=()
 
           # Layers exercise the modules through the call graph. Validating each
-          # module standalone is the modules repository's own CI job, not this
-          # one - they live in cloudflare-platform-modules, not here.
+          # module standalone is each module repository's own CI job, not this
+          # one - they live in the terraform-cloudflare-lz-* repositories.
           #
           # -backend=false is what the commented-out backend block in each
           # terraform.tf exists to permit - no R2 bucket, no credentials. It does
@@ -572,6 +572,24 @@ jobs:
             echo "::error::the dependency graph now has $tiers tiers, but" \
                  "terraform-apply.yml only defines stages for 3. Add a tier stage there."
             rc=1
+          fi
+
+          # tf-matrix.sh spots the zone-creating layer by its zone_base module
+          # source. That match broke silently once, when sources moved to the
+          # Registry, so it is proven here: declaring zones into tier 3 must be
+          # refused, because that tier waits for the zones it creates.
+          if [[ -f deployment/layers/zones/tier.tf ]]; then
+            echo "::notice::zones has its own tier.tf - zone guard assertion skipped"
+          else
+            printf 'locals {\n  apply_tier = 3\n}\n' >deployment/layers/zones/tier.tf
+            if FORCE_ALL=true bash .github/scripts/tf-matrix.sh >/dev/null 2>&1; then
+              echo "::error::tf-matrix.sh accepted the zones layer in tier 3. layer_creates_zones" \
+                   "no longer recognises its zone_base module source."
+              rc=1
+            else
+              echo "ok: a zone-creating layer cannot be declared into tier 3"
+            fi
+            rm -f deployment/layers/zones/tier.tf
           fi
 
           exit $rc

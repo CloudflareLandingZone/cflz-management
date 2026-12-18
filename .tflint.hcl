@@ -5,7 +5,7 @@
 # falling back to defaults per directory.
 #
 # This repository holds root modules (deployment/layers/*), not reusable modules.
-# The modules themselves are linted by cloudflare-platform-modules' own CI.
+# The modules themselves are linted by each terraform-cloudflare-lz-* repository's own CI.
 
 config {
   # `local` rather than `all`: the lint job deliberately does not run

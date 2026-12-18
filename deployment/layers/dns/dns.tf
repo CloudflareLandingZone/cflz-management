@@ -1,8 +1,4 @@
 # DNS records
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-dns-records/cloudflare"
-#   version = "1.0.0"
 module "dns" {
   source  = "CloudflareLandingZone/lz-dns-records/cloudflare"
   version = "1.0.0"

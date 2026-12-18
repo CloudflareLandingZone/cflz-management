@@ -9,10 +9,6 @@
 # rather than reading this layer's state. This layer applies in tier 2 and
 # workers in tier 3, so a new database and its migrations exist before any
 # Worker is deployed against them.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-d1-database/cloudflare"
-#   version = "1.0.0"
 module "d1_databases" {
   source  = "CloudflareLandingZone/lz-d1-database/cloudflare"
   version = "1.0.0"

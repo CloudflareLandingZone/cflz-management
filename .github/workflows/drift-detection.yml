@@ -37,6 +37,11 @@ concurrency:
 jobs:
   discover:
     name: select pairs
+    # The schedule fires in every copy of this repository, including the
+    # template itself and a new copy still being set up. With no state backend
+    # there is nothing to plan, so the nightly run stays quiet rather than
+    # failing every night. A manual run is never skipped.
+    if: github.event_name != 'schedule' || vars.TF_BACKEND_BUCKET != ''
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}

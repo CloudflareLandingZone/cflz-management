@@ -1,8 +1,4 @@
 # Traffic management: one health monitor, origin pool and load balancer per entry.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-load-balancer/cloudflare"
-#   version = "1.0.0"
 module "load_balancers" {
   source  = "CloudflareLandingZone/lz-load-balancer/cloudflare"
   version = "1.0.0"

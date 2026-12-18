@@ -18,10 +18,6 @@
 # module.queues, not just queue_name. A consumer attached inside module.queues
 # would therefore make every Worker wait on a consumer that is waiting on a
 # Worker - a cycle, reported at validate.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path - review root readme.md for more info:
-#   source  = "CloudflareLandingZone/lz-workers-kv-namespace/cloudflare"
-#   version = "1.0.0"
 module "kv_namespaces" {
   source  = "CloudflareLandingZone/lz-workers-kv-namespace/cloudflare"
   version = "1.0.0"

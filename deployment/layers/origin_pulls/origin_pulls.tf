@@ -10,10 +10,6 @@
 # materially bigger prize than either on its own.
 #
 # One module instance per zone.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-authenticated-origin-pulls/cloudflare"
-#   version = "1.0.0"
 module "origin_pulls" {
   source  = "CloudflareLandingZone/lz-authenticated-origin-pulls/cloudflare"
   version = "1.0.0"

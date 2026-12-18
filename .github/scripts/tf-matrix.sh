@@ -94,22 +94,18 @@ mapfile -t ACCOUNTS < <(select_from "$ONLY_ACCOUNT" "${ALL_ACCOUNTS[@]}")
 
 # Predicates read straight out of the Terraform source.
 
-# Does <layer> call <module>? Modules live at the root of the modules repository,
-# so a source ends "//<name>" or "//<name>?ref=<tag>". The leading slash is part
-# of the pattern deliberately: without it, module "rules" would match a layer that
-# sources "zone_rules".
-layer_uses_module() {
-  grep -rhqE "/${2}[\"?]" "$LAYERS_DIR/$1"/*.tf 2>/dev/null
-}
-
 layer_declares_var() {
   grep -rhqE "^variable[[:space:]]+\"$2\"[[:space:]]*\{" "$LAYERS_DIR/$1"/*.tf 2>/dev/null
 }
 
 # Does <layer> create zones, i.e. call the zone_base module? Such a layer must
 # apply before any layer that resolves a zone by lookup.
+# Matches every source style a layer can use for it: a Registry address
+# (".../lz-zone-base/cloudflare"), a per-module repository
+# ("...terraform-cloudflare-lz-zone-base.git?ref=") or a monorepo subdirectory
+# (".../zone_base" or "//zone_base?ref=").
 layer_creates_zones() {
-  grep -rhqE '/zone_base["?]' "$LAYERS_DIR/$1"/*.tf 2>/dev/null
+  grep -rhqE '^[[:space:]]*source[[:space:]]*=.*(/zone_base["?]|lz-zone-base[/.])' "$LAYERS_DIR/$1"/*.tf 2>/dev/null
 }
 
 # Does <layer> resolve a zone with a data source rather than creating it? That
@@ -188,18 +184,6 @@ else
           note "$f -> layer $layer, all accounts"
           add_layer_everywhere "$layer"
         fi
-        ;;
-
-      modules/*)
-        mod="$(cut -d/ -f2 <<<"$f")"
-        # _TEMPLATE is scaffolding; no layer calls it.
-        [[ "$mod" == "_TEMPLATE" ]] && continue
-        for layer in "${ALL_LAYERS[@]}"; do
-          if layer_uses_module "$layer" "$mod"; then
-            note "$f -> module $mod is called by $layer, all accounts"
-            add_layer_everywhere "$layer"
-          fi
-        done
         ;;
 
       "$ACCOUNTS_DIR"/*.tfvars|"$ACCOUNTS_DIR"/*/*.tfvars)

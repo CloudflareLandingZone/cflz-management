@@ -13,10 +13,6 @@
 # reviewed by different people.
 #
 # One module instance per zone.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-certificates/cloudflare"
-#   version = "1.0.0"
 module "certificates" {
   source  = "CloudflareLandingZone/lz-certificates/cloudflare"
   version = "1.0.0"

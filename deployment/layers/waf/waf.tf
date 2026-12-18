@@ -3,10 +3,6 @@
 # Rule content comes from local.waf_policies, which concatenates the platform
 # baseline catalogue (locals.waf.tf) with any tenant-specific rules. The module
 # takes a plain list of rules and knows nothing about baselines or zone keys.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-waf/cloudflare"
-#   version = "1.0.0"
 module "waf" {
   source  = "CloudflareLandingZone/lz-waf/cloudflare"
   version = "1.0.0"

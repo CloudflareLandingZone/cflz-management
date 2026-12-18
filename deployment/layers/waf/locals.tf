@@ -103,7 +103,7 @@ locals {
     }
   }
 
-  # Same ranking as ../../../modules/zone_rules/locals.tf. Duplicated rather than
+  # Same ranking as locals.tf in the zone_rules module. Duplicated rather than
   # shared because a layer cannot read another layer's locals
   tier_rank = {
     free                = 0

@@ -1,8 +1,4 @@
 # Zones, their secure baseline of settings, and their DNS records.
-#
-# Downstream deployments pin a Terraform Registry release instead of the local path:
-#   source  = "CloudflareLandingZone/lz-zone-base/cloudflare"
-#   version = "1.0.0"
 module "zones" {
   source  = "CloudflareLandingZone/lz-zone-base/cloudflare"
   version = "1.0.0"

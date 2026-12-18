@@ -1,37 +1,41 @@
 # Contributing
 
 This document is about changing the Terraform. If you only want to configure a
-customer, you want the [Wiki](https://github.com/itsharryshelton/CloudflareLandingZone/wiki)
+customer, you want the [Wiki](https://github.com/CloudflareLandingZone/cflz-management/wiki)
 instead, and you should not need to touch a `.tf` file at all.
 
 ## Upstream and downstream
 
-This repository is the upstream template. It gets copied to a per customer
-repository, where operators edit `.tfvars` and nothing else.
+This repository, `CloudflareLandingZone/cflz-management`, is the template. It gets
+copied to a per customer repository, where operators edit `.tfvars` and nothing
+else. The modules are not here: each one lives in its own
+`terraform-cloudflare-lz-<module>` repository in the
+[CloudflareLandingZone organisation](https://github.com/orgs/CloudflareLandingZone/repositories)
+and is published to the Terraform Registry.
 
 That splits changes cleanly:
 
 | Change | Where |
 |---|---|
 | A customer's domains, records, rules, origins | Downstream, in `deployment/accounts/` |
-| Module logic, layer wiring, variable schemas, the WAF catalogue | Here, then propagated downstream by version |
+| Layer wiring, variable schemas, the WAF catalogue, pipelines | Here, then propagated downstream by version |
+| Module logic | The module's own repository, then a `version` bump in the layers here |
 
 If a customer needs something the schema cannot express, that is an upstream
-change. Add the input here, tag a release, and let the downstream repository pick
-it up. Do not special case one customer in their own copy: the next template update
+change. Add the input to the module and the layer, tag releases, and let the
+downstream repository pick them up. Do not special case one customer in their own copy: the next template update
 will overwrite it, and nobody will remember why the file was different.
 
 ## Layout
 
 ```
-modules/            agnostic building blocks, one Cloudflare concern each
 deployment/
   layers/           root modules, one per product, each with its own state
   accounts/         configuration, one directory per Cloudflare account
 .github/
   workflows/        CI, secret scanning, plan, apply, state maintenance
   scripts/          the derivation helpers CI depends on, plus the post-apply scripts
-  actions/          modules-auth, which lets `terraform init` read the private modules
+  actions/          modules-auth, for layers repointed at private module forks (skips itself otherwise)
 ```
 
 Two rules hold the whole thing together.
@@ -47,10 +51,11 @@ maps keyed by a logical key, and turn `zone_key = "primary"` into a zone ID.
 
 ## Module conventions
 
-Four files, always, plus `versions.tf`. Copy [modules/_TEMPLATE/](modules/_TEMPLATE/)
-to start. [modules/README.md](modules/README.md) has the full set of rules every
+These apply in the module repositories, not here. Four files, always, plus
+`versions.tf`. Start a new module from the
+[module template repository](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-template); its README has the full set of rules every
 module follows, the module-to-layer map, and how modules are published and
-versioned; this section is the short form.
+versioned. This section is the short form.
 
 | File | Holds |
 |---|---|
@@ -120,7 +125,7 @@ A `for` expression that builds a map aborts on a duplicate key with Terraform's
 generic `Duplicate object key`, pointing into `locals.tf`. It does not quietly keep
 the last one. Group with `...`, take `[0]`, and report the collision through a
 precondition so the operator gets a message naming the duplicate. See
-`modules/zone_base/locals.tf`.
+`locals.tf` in the `zone_base` module.
 
 TFLint fails on unused locals under the `recommended` preset. A local that exists
 only so variable validation could reference it will not survive, because validation
@@ -129,20 +134,24 @@ comment saying why it is duplicated.
 
 ## Adding a module
 
-1. Copy `modules/_TEMPLATE/` to `modules/<name>/`.
+1. Create `CloudflareLandingZone/terraform-cloudflare-lz-<name>` (kebab-case) from
+   the [module template repository](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-template) with **Use this template**. It
+   brings the module's CI, which checks formatting, validates, plans
+   `examples/basic` offline and tags releases.
 2. Fill in the four files and `examples/basic/main.tf`. Leave `versions.tf` alone,
    unless the module needs a newer provider than `~> 5.7` - as `ai_gateway` does -
    in which case say why in a comment there.
-3. Document it in place. There are no per-module READMEs, on purpose: a separate
-   document drifts from the code it describes, and
-   [modules/README.md](modules/README.md) covers only what every module has in
-   common. Add the new module to its table. Every variable carries a
-   `description` saying what it does and what it accepts, TFLint enforces that,
-   and the reasoning goes in the header comments of `locals.tf` and `main.tf`.
-   Write those descriptions as though somebody will only ever read them from an
-   editor's hover tooltip, because they will.
-4. Call it from a layer, and add sample values to an account tree.
-5. Push a branch and read what CI says.
+3. Document it in place. Every variable carries a `description` saying what it
+   does and what it accepts, and the reasoning goes in the
+   header comments of `locals.tf` and `main.tf`. Write those descriptions as
+   though somebody will only ever read them from an editor's hover tooltip,
+   because they will. Add the module to the module-to-layer map in the template
+   repository's README.
+4. Merge to `main` so CI tags `v1.0.0`, and publish it on the Terraform Registry
+   (a one-off **Publish > Module** for each new repository).
+5. Call it from a layer here, by its Registry address at that version, and add
+   sample values to an account tree.
+6. Push a branch and read what CI says.
 
 Ask yourself whether the module would make sense to somebody who has never seen
 `deployment/`. If it takes a `zone_key`, or reads a variable called
@@ -337,24 +346,25 @@ its two data sources are plain lists. Replace
 of `{ id, name, subcategories }` objects and
 `data.cloudflare_zero_trust_gateway_app_types_list.this.result` with a couple of
 `{ id, name }`, and every precondition in it - including the ones in
-`modules/gateway`, which see only resolved IDs - can be fired against a committed
+the `gateway` module, which see only resolved IDs - can be fired against a committed
 account tree with a dummy token.
 
 ### Tests that stay in the repository
 
 A one-off run proves a guardrail once. `zerotrust` also keeps its checks as
-`terraform test` files, in `modules/zerotrust/tests/` and
-`deployment/layers/zerotrust/tests/`, so a later change can re-prove them. They run
+`terraform test` files, in the `tests/` directory of the `zerotrust` module
+repository and in `deployment/layers/zerotrust/tests/`, so a later change can
+re-prove them. They run
 offline: `mock_provider "cloudflare" {}` stands in for the provider and
 `override_data` for the organisation lookup, so no token, account or state is
 involved.
 
 Do not run `terraform init` in the repository. Copy the directory to a scratch
-location, keeping the modules at the same relative path, and run there:
+location and run there. For the module's tests, a clone of its repository:
 
 ```bash
-terraform -chdir=<scratch>/modules/zerotrust init -backend=false
-terraform -chdir=<scratch>/modules/zerotrust test
+terraform -chdir=<scratch>/terraform-cloudflare-lz-zerotrust init -backend=false
+terraform -chdir=<scratch>/terraform-cloudflare-lz-zerotrust test
 ```
 
 Two limits to know about. `expect_failures` cannot name a variable or resource inside
@@ -402,24 +412,23 @@ get skimmed, and that particular destroy takes every DNS record with it.
 
 ## Releases
 
-Merging to `main` publishes a patch tag: the `publish patch tag` job in `ci.yml`
-tags every green push with the next `vX.Y.Z+1`. Downstream repositories pin an
-immutable tag, so a fleet upgrade is a deliberate bump rather than something that
-happens because you pushed.
+Merging to `main` publishes a release tag: the `publish release tag` job in
+`ci.yml` reads every commit message since the last tag and bumps by the highest
+keyword it finds - `#major`, then `#minor`, otherwise patch. Downstream
+repositories pin an immutable tag, so a fleet upgrade is a deliberate bump rather
+than something that happens because you pushed.
 
-Module repositories published by the
-[Release Manager](https://github.com/itsharryshelton/CloudflareLandingZone-Release-Manager)
-tag differently: their CI reads `#major`, `#minor` or `#patch` from every commit
-since the last tag and bumps by the highest one found, patch when there is none.
-That is why commit messages here carry the keyword alongside their Conventional
-Commits type (`fix:` `#patch`, `feat:` `#minor`, `feat!:` `#major`).
-
-Here, minor and major bumps are decisions, not automation. Tag them by hand:
+The module repositories tag the same way, so commit messages carry the keyword
+alongside their Conventional Commits type (`fix:` `#patch`, `feat:` `#minor`,
+`feat!:` `#major`). Pick the size by what it does to existing configuration:
 
 - Patch: fixes and additive changes that existing tfvars keep working across.
 - Minor: new inputs or new modules, still backwards compatible.
-- Major: anything that makes an existing `.tfvars` invalid. Say so in the tag
-  message and give the migration.
+- Major: anything that makes an existing `.tfvars` invalid. Say so in the pull
+  request and give the migration.
+
+A module release reaches the layers here only when a layer's `version` is bumped
+to it, in a pull request of its own.
 
 Renaming a map key in an account tree is not a version concern, but it is
 destructive. Keys are resource identity, so renaming one destroys and recreates the

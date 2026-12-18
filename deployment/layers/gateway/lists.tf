@@ -5,10 +5,6 @@
 # the list's UUID, and the list and the policy that reads it change in one plan
 # under one approval. A separate layer would mean copying UUIDs between account
 # trees by hand.
-#
-# Downstream deployments pin a Terraform Registry release instead of the placeholder:
-#   source  = "CloudflareLandingZone/lz-zerotrust-list/cloudflare"
-#   version = "1.0.0"
 module "zerotrust_list" {
   source  = "CloudflareLandingZone/lz-zerotrust-list/cloudflare"
   version = "1.0.0"

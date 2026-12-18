@@ -31,7 +31,7 @@ Not secret. Shared by every account and layer.
 |---|---|---|---|
 | `TF_BACKEND_BUCKET` | `yourorg-cloudflare-platform-tfstate` | R2 bucket that holds Terraform state | plan, apply, `state-forget`, `state-unlock` |
 | `TF_BACKEND_ENDPOINT` | `https://<state-account-id>.r2.cloudflarestorage.com` | S3-compatible endpoint for that bucket | plan, apply, `state-forget`, `state-unlock` |
-| `MODULES_APP_ID` | `1234567` | Numeric App ID of the modules-reader GitHub App (not the client ID or slug) | every workflow that runs `terraform init`: all but `secret-scanning.yml` |
+| `MODULES_APP_ID` | `1234567` | Numeric App ID of the modules-reader GitHub App (not the client ID or slug). **Only for private module forks**; leave unset when modules come from the Registry | every workflow that runs `terraform init`: all but `secret-scanning.yml` |
 | `DRIFT_ISSUE_ASSIGNEES` | `oncall-engineer,platform-lead` | Optional. Comma-separated GitHub logins assigned to the drift issue when it opens. Each needs access to the repository. A service desk account goes here too | `drift-detection` |
 | `DRIFT_ISSUE_MENTION` | `@yourorg/platform-oncall` | Optional. A user or team mention written into the drift issue and every change comment | `drift-detection` |
 
@@ -47,14 +47,14 @@ Shared by every account and layer.
 |---|---|---|
 | `R2_ACCESS_KEY_ID` | R2 API token ID, **Object Read & Write on the state bucket only** | plan, apply, `state-forget`, `state-unlock` |
 | `R2_SECRET_ACCESS_KEY` | That token's secret | plan, apply, `state-forget`, `state-unlock` |
-| `MODULES_APP_PRIVATE_KEY` | The modules-reader App's private key - the whole `.pem`, header and footer lines included | every workflow that runs `terraform init`: all but `secret-scanning.yml` |
+| `MODULES_APP_PRIVATE_KEY` | The modules-reader App's private key - the whole `.pem`, header and footer lines included. **Only for private module forks** | every workflow that runs `terraform init`: all but `secret-scanning.yml` |
 
-The GitHub App needs **Contents: Read-only** and nothing else, installed on the
-private modules repository only (`cloudflare-platform-modules` by default - the
-`repository` input of [modules-auth](.github/actions/modules-auth/action.yml)).
-Setup steps: [Reading the private modules repository](.github/workflows/README.md#reading-the-private-modules-repository).
-Neither `MODULES_APP_*` setting is needed when every module comes from the public
-Terraform Registry and `modules-auth`'s `repository` is empty.
+Neither `MODULES_APP_*` setting is needed by default: every layer sources its
+modules from the public Terraform Registry and `modules-auth`'s `repository` is
+empty, so it skips itself. Only if you repoint the layers at private module
+forks does the GitHub App come in: **Contents: Read-only** and nothing else,
+installed on those forks only. Setup steps:
+[Reading the private modules repository](.github/workflows/README.md#reading-the-private-modules-repository).
 
 ## 3. Environments
 
