@@ -1,0 +1,642 @@
+# CI - correctness checks that need no credentials and touch no Cloudflare account.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: '1.14.6'
+  TFLINT_VERSION: 'v0.63.1'
+  TF_IN_AUTOMATION: '1'
+  TF_INPUT: '0'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  fmt:
+    name: terraform fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+
+  # ---------------------------------------------------------------------------
+  lint:
+    name: tflint
+    runs-on: ubuntu-latest
+    env:
+      # Absolute path so --recursive keeps using the repository root config as it
+      # descends into each directory rather than silently linting with defaults.
+      TFLINT_CONFIG_FILE: ${{ github.workspace }}/.tflint.hcl
+      # tflint --init pulls rulesets from the GitHub API; without a token it hits
+      # the anonymous rate limit.
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install TFLint ${{ env.TFLINT_VERSION }}
+        run: |
+          set -euo pipefail
+          # The release archive is downloaded and unpacked directly rather than
+          # piping the upstream install script into a shell, so the only thing
+          # executed is the pinned, published binary.
+          curl -fsSL -o tflint.zip \
+            "https://github.com/terraform-linters/tflint/releases/download/${TFLINT_VERSION}/tflint_linux_amd64.zip"
+          sudo unzip -o tflint.zip tflint -d /usr/local/bin
+          rm -f tflint.zip
+          tflint --version
+
+      - run: tflint --init
+      - run: tflint --recursive --format compact
+
+  # ---------------------------------------------------------------------------
+  validate:
+    name: terraform validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/modules-auth
+        with:
+          app-id: ${{ vars.MODULES_APP_ID }}
+          private-key: ${{ secrets.MODULES_APP_PRIVATE_KEY }}
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Validate every layer
+        run: |
+          set -euo pipefail
+          failed=()
+
+          # Layers exercise the modules through the call graph. Validating each
+          # module standalone is the modules repository's own CI job, not this
+          # one - they live in cloudflare-platform-modules, not here.
+          #
+          # -backend=false is what the commented-out backend block in each
+          # terraform.tf exists to permit - no R2 bucket, no credentials. It does
+          # not skip module download, which is why modules-auth runs above.
+          for dir in deployment/layers/*/; do
+            echo "::group::validate $dir"
+            if ! (terraform -chdir="$dir" init -backend=false -input=false \
+                  && terraform -chdir="$dir" validate); then
+              failed+=("$dir")
+            fi
+            echo "::endgroup::"
+          done
+
+          # Every directory is reported, not just the first to break.
+          if [[ ${#failed[@]} -gt 0 ]]; then
+            printf '::error::validate failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+
+  # ---------------------------------------------------------------------------
+  # An offline plan is the strongest check available without doing a live account check. see deployment/README.md.
+  # Which layers qualify is derived here rather than listed, so a new layer is classified correctly without editing this workflow.
+
+  offline-plan:
+    name: terraform plan (offline)
+    runs-on: ubuntu-latest
+    env:
+      # Every resource in an offline-plannable layer is a create, so the provider
+      # is never asked to call the Cloudflare API and this value is never used.
+      CLOUDFLARE_API_TOKEN: 'offline-plan-no-api-calls'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/modules-auth
+        with:
+          app-id: ${{ vars.MODULES_APP_ID }}
+          private-key: ${{ secrets.MODULES_APP_PRIVATE_KEY }}
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Plan the affected offline-plannable pairs
+        env:
+          # On a pull request, diff against the merge base rather than main's tip
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before || '') }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          FORCE_ALL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+
+          # Offline-plannable == makes no Cloudflare read at plan time. Derived,
+          # not listed, so a new layer classifies itself. An uncommented import
+          # block reads too: it fetches the object it adopts during the plan, so
+          # a dummy token fails it (devices adopts the default device profile).
+          offline_layers=()
+          for layer_dir in deployment/layers/*/; do
+            layer="$(basename "$layer_dir")"
+            if grep -rhqE '^[[:space:]]*data[[:space:]]+"cloudflare_' "$layer_dir"*.tf; then
+              continue
+            fi
+            if grep -rhqE '^[[:space:]]*import[[:space:]]*\{' "$layer_dir"*.tf; then
+              continue
+            fi
+            offline_layers+=("$layer")
+          done
+
+          # This is the assertion the old `planned -eq 0` check was really
+          # making, now that planning nothing is a legitimate outcome. If every
+          # layer has grown a Cloudflare data source, this job has silently
+          # stopped checking anything - and since no live plan runs pre-merge,
+          # nothing would be checking a config change before it merged.
+          if [[ ${#offline_layers[@]} -eq 0 ]]; then
+            echo "::error::no layer is offline-plannable any more - every one reads the" \
+                 "Cloudflare API at plan time, so this job proves nothing. See" \
+                 "deployment/README.md."
+            exit 1
+          fi
+
+          # GITHUB_STEP_SUMMARY is redirected because tf-matrix.sh publishes its
+          # own selection table, and this job wants its own summary rather than
+          # the plan pipeline's.
+          matrix="$(GITHUB_STEP_SUMMARY=/dev/null bash .github/scripts/tf-matrix.sh 2>/dev/null \
+            | sed -n 's/^matrix=//p')"
+
+          in_list() { local n="$1"; shift; local i; for i in "$@"; do [[ "$i" == "$n" ]] && return 0; done; return 1; }
+
+          planned=0
+          declare -A INITED=()
+          printf 'offline-plannable: %s\n' "${offline_layers[*]}"
+
+          while read -r account layer; do
+            [[ -n "$layer" ]] || continue
+            in_list "$layer" "${offline_layers[@]}" || continue
+
+            # Once per layer, not once per pair: init is the same work whatever
+            # account is planned against it.
+            if [[ -z "${INITED[$layer]:-}" ]]; then
+              # A real init: the backend block is committed commented out, so
+              # this uses the local backend and needs no R2 access.
+              # `-backend=false` would be rejected by plan.
+              echo "::group::init $layer"
+              terraform -chdir="deployment/layers/$layer" init -input=false
+              echo "::endgroup::"
+              INITED[$layer]=1
+            fi
+
+            bash .github/scripts/tf-varfiles.sh \
+              "deployment/layers/$layer" "deployment/accounts/$account" >varfiles.txt
+            mapfile -t VARFILES <varfiles.txt
+            if [[ ${#VARFILES[@]} -eq 0 ]]; then
+              echo "::error::no var files map deployment/accounts/$account to deployment/layers/$layer"
+              exit 1
+            fi
+
+            # The output is captured rather than streamed. A plan over a few
+            # hundred zones is thousands of lines that nobody reads on a green
+            # run, and streaming them is a measurable part of this job's
+            # runtime. On failure the whole thing is printed, which is when it
+            # is worth reading.
+            # -refresh=false and -lock=false: there is no state and no backend.
+            if terraform -chdir="deployment/layers/$layer" plan \
+                 -input=false -lock=false -refresh=false -compact-warnings \
+                 "${VARFILES[@]}" >plan.log 2>&1; then
+              printf 'ok   %-16s %-24s %s\n' "$layer" "$account" \
+                "$(grep -E '^Plan:|^No changes' plan.log | tail -n1)"
+            else
+              echo "::group::plan $layer / $account FAILED"
+              cat plan.log
+              echo "::endgroup::"
+              echo "::error::offline plan failed: $account / $layer"
+              exit 1
+            fi
+            planned=$((planned + 1))
+          done < <(jq -r '.[] | "\(.account) \(.layer)"' <<<"$matrix")
+
+          {
+            echo "### Offline plans: $planned"
+            echo
+            if [[ $planned -eq 0 ]]; then
+              echo "_No offline-plannable layer was affected by this change._"
+            fi
+            echo "Offline-plannable layers: \`${offline_layers[*]}\`."
+            echo "Everything else reads the Cloudflare API at plan time, so it is planned"
+            echo "against the live account by \`terraform-apply.yml\` before its approval gate,"
+            echo "or on demand via \`terraform-plan.yml\`."
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Remove plan leftovers
+        if: always()
+        run: rm -f varfiles.txt plan.log
+
+
+  config-guard:
+    name: config guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Every account var file is claimed by at least one layer
+        run: |
+          set -euo pipefail
+          # An account tfvars that no layer declares the variables for is dead
+          # config: an operator edits it, nothing plans, and nothing says so.
+          declare -A CLAIMED=()
+          for layer_dir in deployment/layers/*/; do
+            for account_dir in deployment/accounts/*/; do
+              while read -r arg; do
+                CLAIMED["${arg#-var-file=}"]=1
+              done < <(bash .github/scripts/tf-varfiles.sh "${layer_dir%/}" "${account_dir%/}")
+            done
+          done
+
+          orphans=()
+          for f in deployment/accounts/*/*.tfvars; do
+            case "$(basename "$f")" in *.local.tfvars) continue ;; esac
+            # A file that assigns nothing - a commented-out example kept as a
+            # template for the next operator - is claimed by nobody, because
+            # tf-varfiles.sh skips it for the same reason. It is documentation,
+            # not dead config, so it is not an orphan.
+            grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "$f" || continue
+            claimed=false
+            for key in "${!CLAIMED[@]}"; do
+              [[ "$(basename "$key")" == "$(basename "$f")" ]] && claimed=true
+            done
+            [[ "$claimed" == true ]] || orphans+=("$f")
+          done
+
+          if [[ ${#orphans[@]} -gt 0 ]]; then
+            printf '::error::no layer declares the variables in %s\n' "${orphans[@]}"
+            echo "Either a layer should declare them, or the file should be deleted." >&2
+            exit 1
+          fi
+
+      - name: Backend blocks stay commented out
+        run: |
+          set -euo pipefail
+          # CI runs `init -backend=false` and _terraform-run.yml generates the
+          # backend block itself. An uncommented committed block breaks both.
+          bad=()
+          for layer_dir in deployment/layers/*/; do
+            if grep -rhqE '^[[:space:]]*backend[[:space:]]+"' "$layer_dir"*.tf; then
+              bad+=("$layer_dir")
+            fi
+          done
+          if [[ ${#bad[@]} -gt 0 ]]; then
+            printf '::error::uncommented backend block in %s\n' "${bad[@]}"
+            echo "The pipeline generates backend.generated.tf at init time; keep the" \
+                 "committed block commented out. See deployment/README.md." >&2
+            exit 1
+          fi
+
+      - name: Nothing secret is tracked in git
+        run: |
+          set -euo pipefail
+          # .gitignore is default-deny for *.tfvars with explicit exceptions. This
+          # asserts the exceptions still work in both directions, so a future edit
+          # to .gitignore cannot quietly start tracking a real tenant file.
+          fail=0
+
+          must_be_ignored=(
+            deployment/layers/zones/terraform.tfvars
+            deployment/layers/zones/local.auto.tfvars
+            deployment/accounts/account_a/secrets.local.tfvars
+            deployment/layers/zones/terraform.tfstate
+            deployment/layers/zones/backend.generated.tf
+            deployment/layers/zones/tfplan
+          )
+          for p in "${must_be_ignored[@]}"; do
+            if ! git check-ignore -q "$p"; then
+              echo "::error::$p is NOT gitignored but must be"
+              fail=1
+            fi
+          done
+
+          must_be_committable=(
+            deployment/layers/zones/defaults.auto.tfvars
+            deployment/accounts/account_a/account.tfvars
+          )
+          for p in "${must_be_committable[@]}"; do
+            if git check-ignore -q "$p"; then
+              echo "::error::$p IS gitignored but the deployment needs it committed"
+              fail=1
+            fi
+          done
+
+          # And nothing dangerous has already slipped into the index.
+          if git ls-files | grep -E '\.tfstate$|\.tfstate\.backup$|(^|/)terraform\.tfvars$|\.local\.tfvars$|(^|/)tfplan$'; then
+            echo "::error::the files listed above are tracked and must not be"
+            fail=1
+          fi
+
+          exit $fail
+
+      - name: Self-test the account/layer mapping
+        run: |
+          set -euo pipefail
+          # The plan and apply pipelines decide what to run from this script. A
+          # silent regression here means a change gets merged and never planned,
+          # which is the worst failure mode available - so the derivation is
+          # tested rather than trusted.
+          assert_matrix() { # <description> <changed files> <expected matrix json>
+            local desc="$1" files="$2" expected="$3" actual
+            actual="$(CHANGED_FILES="$files" bash .github/scripts/tf-matrix.sh 2>/dev/null \
+              | sed -n 's/^matrix=//p')"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::$desc"
+              echo "  expected: $expected" >&2
+              echo "  actual:   $actual" >&2
+              return 1
+            fi
+            echo "ok: $desc"
+          }
+
+          # Account names are derived, not hardcoded: these assertions test the
+          # derivation in tf-matrix.sh, not the tenant list, so onboarding or
+          # renaming an account must not turn this step red.
+          mapfile -t ACCOUNTS < <(find deployment/accounts -mindepth 1 -maxdepth 1 \
+            -type d -printf '%f\n' | LC_ALL=C sort)
+          acct="${ACCOUNTS[0]}"
+
+          # tf-matrix.sh emits pairs sorted by "account|layer", so sorting
+          # "account:layer" here reproduces that order whatever the account set is.
+          expect() { # <account:layer>... -> the matrix JSON those pairs make
+            printf '%s\n' "$@" | LC_ALL=C sort \
+              | jq -R -c 'split(":") | {account: .[0], layer: .[1]}' | jq -s -c '.'
+          }
+          expect_layer_everywhere() { # <layer> -> that layer paired with every account
+            local layer="$1" a pairs=()
+            for a in "${ACCOUNTS[@]}"; do pairs+=("$a:$layer"); done
+            expect "${pairs[@]}"
+          }
+
+          rc=0
+
+          # Each of these files owns variables that exactly one layer declares, so
+          # each must select exactly its own layer, for its own account and no
+          # other. load_balancing is deliberately not in the list: its tfvars is
+          # currently a commented-out example, and a file that assigns nothing
+          # selects every layer for that account by design. d1 is not in it
+          # either: d1.tfvars is an inventory shared with workers, asserted
+          # below.
+          for layer in account_governance ai_gateway bulk_redirects certificates device_posture devices dns gateway lists logpush notifications origin_pulls pages r2 rules tunnels turnstile waf wan workers zerotrust; do
+            if [[ ! -f "deployment/accounts/$acct/$layer.tfvars" ]]; then
+              echo "::notice::$acct has no $layer.tfvars - assertion skipped"
+              continue
+            fi
+            assert_matrix "a $layer change plans only that layer, only that account" \
+              "deployment/accounts/$acct/$layer.tfvars" \
+              "$(expect "$acct:$layer")" || rc=1
+          done
+
+          assert_matrix "a docs-only change plans nothing" \
+            "deployment/README.md" \
+            '[]' || rc=1
+
+          # `lists` is deliberately absent: it is account-scoped and declares no
+          # `zones` variable, so the inventory must not reach it. An entry
+          # appearing here would mean that layer had grown a zone dependency.
+          assert_matrix "the zone inventory reaches only the layers that declare it" \
+            "deployment/accounts/$acct/zones.tfvars" \
+            "$(expect "$acct:bulk_redirects" "$acct:certificates" "$acct:dns" "$acct:load_balancing" "$acct:logpush" \
+                      "$acct:notifications" "$acct:origin_pulls" "$acct:pages" "$acct:r2" "$acct:rules" "$acct:tunnels" \
+                      "$acct:waf" "$acct:workers" "$acct:zones")" || rc=1
+
+          # zone_config.tfvars was dns.tfvars until DNS moved to its own layer.
+          # It owns var.zone_config - zone settings and TLS posture - and must
+          # reach the zones layer and nothing else. If it starts selecting `dns`
+          # too, the two layers have both declared the same variable and the
+          # one-file-one-layer invariant that makes tf-varfiles.sh derivable is
+          # gone.
+          if [[ -f "deployment/accounts/$acct/zone_config.tfvars" ]] &&
+             grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "deployment/accounts/$acct/zone_config.tfvars"; then
+            assert_matrix "zone configuration reaches only the zones layer" \
+              "deployment/accounts/$acct/zone_config.tfvars" \
+              "$(expect "$acct:zones")" || rc=1
+          else
+            echo "::notice::$acct/zone_config.tfvars is absent or assigns nothing - assertion skipped"
+          fi
+
+          # d1.tfvars is the D1 inventory, the same shape as zones.tfvars: the d1
+          # layer creates the databases and workers resolves a binding's key
+          # against it by name. It must reach both - and only both. If it stops
+          # reaching workers, a d1-only variable has crept into it and every d1
+          # binding fails its plan; if it reaches a third layer, that layer has
+          # started declaring d1_databases.
+          if [[ -f "deployment/accounts/$acct/d1.tfvars" ]] &&
+             grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "deployment/accounts/$acct/d1.tfvars"; then
+            assert_matrix "the D1 inventory reaches the d1 and workers layers only" \
+              "deployment/accounts/$acct/d1.tfvars" \
+              "$(expect "$acct:d1" "$acct:workers")" || rc=1
+          else
+            echo "::notice::$acct/d1.tfvars is absent or assigns nothing - assertion skipped"
+          fi
+
+          # tags.tfvars owns var.resource_tags, which every layer that tags its
+          # resources declares, and only those. Each reads its own section, so the
+          # file must reach all of them - a layer missing here would silently stop
+          # being re-planned, and so re-tagged, when its tags change.
+          if [[ -f "deployment/accounts/$acct/tags.tfvars" ]] &&
+             grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "deployment/accounts/$acct/tags.tfvars"; then
+            assert_matrix "resource tags reach exactly the tagging layers" \
+              "deployment/accounts/$acct/tags.tfvars" \
+              "$(expect "$acct:d1" "$acct:r2" "$acct:workers" "$acct:zerotrust" "$acct:zones")" || rc=1
+          else
+            echo "::notice::$acct/tags.tfvars is absent or assigns nothing - assertion skipped"
+          fi
+
+          # Worker source and KV data live inside the layer, so a change to one is
+          # a layer change and re-plans every account - which is what should
+          # happen when the code every Worker runs is edited.
+          assert_matrix "editing Worker source re-plans the workers layer for every account" \
+            "deployment/layers/workers/scripts/redirects/redirect.js" \
+            "$(expect_layer_everywhere workers)" || rc=1
+
+          order="$(FORCE_ALL=true bash .github/scripts/tf-matrix.sh 2>/dev/null | sed -n 's/^apply_order=//p')"
+          tier1="$(jq -r '.[0] // [] | join(",")' <<<"$order")"
+          tier2="$(jq -r '.[1] // [] | join(",")' <<<"$order")"
+          tier3="$(jq -r '.[2] // [] | join(",")' <<<"$order")"
+
+          # bulk_redirects resolves nothing through the API - Bulk Redirect rows
+          # carry their own hostnames, so no zone ID is ever needed - which puts
+          # it in tier 2 alongside zones and wan, and makes it offline-plannable.
+          if jq -e '.[1] | index("bulk_redirects") != null' <<<"$order" >/dev/null; then
+            echo "ok: bulk_redirects is in apply tier 2"
+          else
+            echo "::error::bulk_redirects should be in apply tier 2. A data \"cloudflare_\" block was probably added to it," \
+                 "which also drops it out of the offline plan in CI."
+            rc=1
+          fi
+
+          # Tier 1 is the account-wide prerequisite tier: permissions and
+          # resource-group scope go out before anything is evaluated against them.
+          # Nothing in the Terraform graph enforces that - account_governance
+          # claims the tier in its own tier.tf - so it is asserted here. A
+          # deleted or edited tier.tf turns this red rather than quietly letting
+          # the authz change apply alongside what it authorises.
+          if [[ "$tier1" != "account_governance" ]]; then
+            echo "::error::apply tier 1 should be exactly 'account_governance', got '$tier1' (full order: $order)"
+            rc=1
+          else
+            echo "ok: account_governance applies alone in tier 1"
+          fi
+
+          # Apply order must put the zone-creating layer ahead of the
+          # zone-consuming ones. If this regresses, waf, load_balancing, r2 and
+          # workers plan against zones that do not exist yet and fail.
+          #
+          # Tier 2 is not asserted to be *only* zones: a layer that touches no
+          # zone at all - gateway, for one - has no upstream dependency and
+          # correctly belongs there too.
+          #
+          # zerotrust is in tier 3 by its own tier.tf rather than by a data
+          # source: Access applications are addressed by hostname, so they need
+          # the zone to exist even though the layer never reads one. tunnels is
+          # there by its data source, for the CNAME behind each public hostname,
+          # pages by its own, for the CNAME behind each custom domain,
+          # logpush by its own, for the zone a zone-scoped job pushes from, and
+          # notifications by its own, for the zone a policy filters on.
+          if ! jq -e '.[1] | index("zones") != null' <<<"$order" >/dev/null; then
+            echo "::error::apply tier 2 must contain 'zones', got '$tier2' (full order: $order)"
+            rc=1
+          elif [[ "$tier3" != "certificates,dns,load_balancing,logpush,notifications,origin_pulls,pages,r2,rules,tunnels,waf,workers,zerotrust" ]]; then
+            echo "::error::apply tier 3 should be 'certificates,dns,load_balancing,logpush,notifications,origin_pulls,pages,r2,rules,tunnels,waf,workers,zerotrust', got '$tier3' (full order: $order)"
+            rc=1
+          else
+            echo "ok: zones applies in tier 2, ahead of the layers that look a zone up ($order)"
+          fi
+
+          # A Cloudflare list is referenced from a rule expression by name -
+          # `ip.src in $global_ip_blocklist` in the block_listed_ips WAF
+          # baseline - and a name is not a Terraform dependency. Nothing but apply
+          # order stops the rule being written before the list it names exists,
+          # and Cloudflare rejects that rule outright.
+          layer_tier() { jq -r --arg l "$1" 'to_entries[] | select(.value | index($l)) | .key' <<<"$order"; }
+          lists_tier="$(layer_tier lists)"
+          waf_tier="$(layer_tier waf)"
+          if [[ -z "$lists_tier" || -z "$waf_tier" || "$lists_tier" -ge "$waf_tier" ]]; then
+            echo "::error::the lists layer must apply in an earlier tier than waf" \
+                 "(lists=${lists_tier:-absent}, waf=${waf_tier:-absent}, full order: $order)"
+            rc=1
+          else
+            echo "ok: lists applies ahead of waf, so a list exists before a rule names it"
+          fi
+
+          # An Access policy names a posture rule by ID, and an ID is not a
+          # Terraform dependency either. device_posture reads no zone, so the
+          # derivation puts it in tier 2 - ahead of zerotrust - and that is the
+          # only thing ordering the two. A data source added to it would move it
+          # into tier 3 alongside zerotrust, racing the policies that name it.
+          posture_tier="$(layer_tier device_posture)"
+          zerotrust_tier="$(layer_tier zerotrust)"
+          if [[ -z "$posture_tier" || -z "$zerotrust_tier" || "$posture_tier" -ge "$zerotrust_tier" ]]; then
+            echo "::error::the device_posture layer must apply in an earlier tier than zerotrust" \
+                 "(device_posture=${posture_tier:-absent}, zerotrust=${zerotrust_tier:-absent}, full order: $order)"
+            rc=1
+          else
+            echo "ok: device_posture applies ahead of zerotrust, so a posture rule exists before a policy requires it"
+          fi
+
+          # The workers layer finds a D1 database by name, which is not a
+          # Terraform dependency, and the d1 layer's migrations have to land
+          # before the Worker code that reads the new schema. d1 resolves no
+          # zone, so the derivation puts it in tier 2, ahead of workers; a
+          # data "cloudflare_zone" added to it would race the two in tier 3.
+          d1_tier="$(layer_tier d1)"
+          workers_tier="$(layer_tier workers)"
+          if [[ -z "$d1_tier" || -z "$workers_tier" || "$d1_tier" -ge "$workers_tier" ]]; then
+            echo "::error::the d1 layer must apply in an earlier tier than workers" \
+                 "(d1=${d1_tier:-absent}, workers=${workers_tier:-absent}, full order: $order)"
+            rc=1
+          else
+            echo "ok: d1 applies ahead of workers, so a database and its schema exist before a Worker binds it"
+          fi
+
+          # terraform-apply.yml declares a fixed number of sequential stages,
+          # because a GitHub Actions job graph cannot grow one at runtime.
+          tiers="$(FORCE_ALL=true bash .github/scripts/tf-matrix.sh 2>/dev/null | sed -n 's/^tier_count=//p')"
+          if [[ "$tiers" -gt 3 ]]; then
+            echo "::error::the dependency graph now has $tiers tiers, but" \
+                 "terraform-apply.yml only defines stages for 3. Add a tier stage there."
+            rc=1
+          fi
+
+          exit $rc
+
+  # The rate limiter sits in the credential path of every plan and apply
+  throttle:
+    name: API rate limiter
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python3 .github/scripts/cf-api-throttle-test.py
+
+  # Bump size is a human decision, read from commit messages since the last tag:
+  # #major or #minor, otherwise patch. All commits are read, not just HEAD, because
+  # a run cancelled by a newer push to main never tagged its commits.
+  release-tag:
+    name: publish release tag
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [fmt, lint, validate, offline-plan, config-guard, throttle]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Compute and push the next tag
+        run: |
+          set -euo pipefail
+          git fetch --tags --quiet
+
+          # A re-run of this job must not stack a second tag on the same commit.
+          if [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+            echo "HEAD is already tagged: $(git tag --points-at HEAD --list 'v*' | tr '\n' ' ')"
+            exit 0
+          fi
+
+          latest="$(git tag --list 'v*' --sort=-v:refname | head -n1)"
+          bump=patch
+          if [[ -z "$latest" ]]; then
+            next="v1.0.0"
+          else
+            # Full messages, not subjects: a merge commit's subject is
+            # "Merge pull request #N from ...", and the PR title is in its body.
+            msgs="$(git log --format=%B "${latest}..HEAD")"
+            if grep -qiE '#major([^[:alnum:]_]|$)' <<<"$msgs"; then
+              bump=major
+            elif grep -qiE '#minor([^[:alnum:]_]|$)' <<<"$msgs"; then
+              bump=minor
+            fi
+            IFS='.' read -r major minor patch <<<"${latest#v}"
+            case "$bump" in
+              major) next="v$((major + 1)).0.0" ;;
+              minor) next="v${major}.$((minor + 1)).0" ;;
+              patch) next="v${major}.${minor}.$((patch + 1))" ;;
+            esac
+          fi
+          echo "latest: ${latest:-none} -> next: $next ($bump)"
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$next" -m "Release $next"
+          git push origin "$next"
+          echo "### Tagged \`$next\`" >>"$GITHUB_STEP_SUMMARY"
