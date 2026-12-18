@@ -38,8 +38,8 @@ dns_config = {
   }
   test_domain = {
     dns_records = [
-      { name = "@", type = "A", content = "233.0.113.10", ttl = 1, proxied = true },
-      { name = "www", type = "CNAME", content = "example.com", ttl = 1, proxied = true },
+      { name = "@", type = "A", content = "203.0.113.10", ttl = 1, proxied = true },
+      { name = "www", type = "CNAME", content = "example.net", ttl = 1, proxied = true },
       { name = "@", type = "MX", content = "mx.example.net", ttl = 3600, priority = 10 },
       { name = "@", type = "TXT", content = "v=spf1 include:example.net -all", ttl = 3600 },
     ]

@@ -36,6 +36,11 @@ resource "terraform_data" "preflight" {
     }
 
     precondition {
+      condition     = length(local.waf_unconfirmed_bot_management) == 0
+      error_message = "A WAF rule reads a cf.bot_management.* field where the Bot Management add-on has not been confirmed: ${join("; ", local.waf_unconfirmed_bot_management)}. Those fields need Enterprise with Bot Management, which zone_tier cannot show, and Cloudflare rejects the whole ruleset at apply on a zone without it, taking every other rule with it. Once the add-on is confirmed, set bot_management_enabled = true on the policy (account_waf.bot_management_enabled for account-level rules), or drop the rule."
+    }
+
+    precondition {
       condition     = length(local.account_waf_unknown_baselines) == 0
       error_message = "Unknown account-level baseline name in ${join("; ", local.account_waf_unknown_baselines)}. Available custom rules: ${join(", ", keys(local.waf_baseline_custom_rules))}. Available managed rulesets: ${join(", ", keys(local.waf_baseline_managed_rulesets))}."
     }

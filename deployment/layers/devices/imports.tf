@@ -35,20 +35,18 @@ import {
 #     "https://api.cloudflare.com/client/v4/accounts/<account_id>/devices/policies" \
 #     | jq -r '.result[] | [.policy_id, .precedence, .name, .match] | @tsv'
 #
-# For each that matches a profile in devices.tfvars, uncomment the block below
-# and map the logical key to its EXISTING policy ID. The import id is
-# "<account_id>/<policy_id>". Once everything is in state this map can be
-# emptied again.
-#
-# import {
-#   for_each = {
-#     # <logical key in device_custom_profiles> = "<existing policy id>"
-#     # engineering = "00000000-0000-0000-0000-000000000000"
-#   }
-#
-#   to = module.device_profiles.cloudflare_zero_trust_device_custom_profile.this[each.key]
-#   id = "${var.cloudflare_account_id}/${each.value}"
-# }
+# For each that matches a profile in devices.tfvars, map its logical key to its
+# EXISTING policy ID in device_custom_profile_import_ids, in that account's
+# devices.tfvars - never in this file: every account runs this same code, so an
+# ID written here would be imported in every account. The import id is
+# "<account_id>/<policy_id>". An entry is a no-op once the profile is in state,
+# and can be removed after the apply that adopts it.
+import {
+  for_each = var.device_custom_profile_import_ids
+
+  to = module.device_profiles.cloudflare_zero_trust_device_custom_profile.this[each.key]
+  id = "${var.cloudflare_account_id}/${each.value}"
+}
 #
 # LOCAL DOMAIN FALLBACK
 # Not imported: a managed list is written whole on every apply, so there is

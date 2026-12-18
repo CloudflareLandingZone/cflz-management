@@ -1,9 +1,9 @@
-# Account: Your-Org - zone configuration. Consumed by the zones layer only.
+# Account: account_a - zone configuration. Consumed by the zones layer only.
 #
 #   terraform -chdir=layers/zones plan \
-#     -var-file=../../accounts/your-org/account.tfvars \
-#     -var-file=../../accounts/your-org/zones.tfvars \
-#     -var-file=../../accounts/your-org/zone_config.tfvars
+#     -var-file=../../accounts/account_a/account.tfvars \
+#     -var-file=../../accounts/account_a/zones.tfvars \
+#     -var-file=../../accounts/account_a/zone_config.tfvars
 #
 # Keys must match zones.tfvars
 #
@@ -27,7 +27,12 @@ zone_config = {
     ssl_mode         = "full"
     min_tls_version  = "1.2"
     always_use_https = "on"
-    security_level   = "medium"
+
+    # Any other zone setting goes in zone_settings. A key placed directly on the
+    # zone is not part of zone_config's type, so Terraform drops it without error.
+    zone_settings = {
+      security_level = "medium"
+    }
 
     # Sign this zone. After apply, publish the DS record from the zones layer's
     # `dnssec` output at the registrar.

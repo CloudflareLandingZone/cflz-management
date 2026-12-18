@@ -94,3 +94,19 @@ pages_projects = {
     ]
   }
 }
+
+# Only for a project that already exists, such as one made in the dashboard:
+# adopts it, its custom domains and their CNAMEs rather than failing on a name
+# that is taken. Remove the entries once the apply has imported them. See
+# layers/pages/imports.tf.
+# pages_project_import_keys = ["docs_site"]
+#
+# pages_domain_import_hostnames = {
+#   docs_site = ["docs.example.com"]
+# }
+#
+# pages_dns_record_import_ids = {
+#   docs_site = {
+#     "docs.example.com" = "00000000000000000000000000000000"
+#   }
+# }

@@ -141,8 +141,8 @@ jobs:
             echo "::warning title=Large batch::${#ADDRS[@]} addresses. Every one of them becomes unmanaged. Check the list before approving."
           fi
 
-      # Module sources point at the private modules repository, which
-      # GITHUB_TOKEN cannot read. `terraform init` needs it even here.
+      # Only does anything for private module forks, which GITHUB_TOKEN cannot
+      # read; with Registry sources it skips itself. `terraform init` needs it even here.
       - uses: ./.github/actions/modules-auth
         with:
           app-id: ${{ vars.MODULES_APP_ID }}

@@ -55,8 +55,9 @@ Terraform source, so adding an account, a layer or a module needs no edit here:
   that module, for every account.
 - **Which var files a layer takes**: a var file belongs to a layer when every
   top-level variable it assigns is declared by that layer. This works because
-  `deployment/README.md` guarantees no two files in an account tree assign the
-  same variable.
+  no two files in an account tree assign the same variable (see
+  `deployment/README.md`). `tf-varfiles.sh` fails when two files passed to one
+  layer do, and `ci.yml`'s `config guards` job runs it for every pair.
 - **Apply order**, as three sequential tiers. Everything within a tier runs
   concurrently; each tier is *planned* only after the previous one has *applied*.
 
@@ -302,7 +303,9 @@ clone a private module and fails with `could not read Username for 'https://gith
 [`../actions/modules-auth`](../actions/modules-auth/action.yml) fixes that: it
 mints a GitHub App installation token per run and rewrites `https://github.com/`
 in the runner's git config to carry it. It runs in every job that inits -
-`_terraform-run.yml`, and `validate` and `offline-plan` in `ci.yml`.
+`_terraform-run.yml`, `state-forget.yml`, `state-unlock.yml`, and `validate`
+and `offline-plan` in `ci.yml` - and none of them check for the App settings
+themselves, so with Registry sources they run without them.
 
 To create the App, once, at organisation level:
 

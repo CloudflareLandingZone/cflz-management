@@ -20,9 +20,11 @@
 # because for a chat service the URL is the credential. Do not paste the full
 # response into a ticket or a pull request.
 #
-# For anything that matches what notifications.tfvars declares, uncomment the
-# blocks below and map each logical key to its EXISTING ID. Both import ids are
-# "<account_id>/<id>". `import` blocks are resolved at plan time, so the saved
+# For anything that matches what notifications.tfvars declares, map each
+# logical key to its EXISTING ID in notification_webhook_import_ids or
+# notification_policy_import_ids, in that account's notifications.tfvars -
+# never in this file: every account runs this same code, so an ID written here
+# would be imported in every account. Both import ids are "<account_id>/<id>". `import` blocks are resolved at plan time, so the saved
 # plan the pipeline applies already carries the import - no `terraform import`
 # CLI run and no local init.
 #
@@ -35,24 +37,23 @@
 # never deletes what it does not manage. Delete it in the dashboard, or declare
 # and import it first if it should be kept.
 #
-# Once everything is in state this file can be emptied again.
-#
-# import {
-#   for_each = {
-#     # <logical key in notification_webhooks> = "<existing webhook id>"
-#     # noc_slack = "0123456789abcdef0123456789abcdef"
-#   }
-#
-#   to = module.notifications.cloudflare_notification_policy_webhooks.this[each.key]
-#   id = "${var.cloudflare_account_id}/${each.value}"
-# }
-#
-# import {
-#   for_each = {
-#     # <logical key in notification_policies> = "<existing policy id>"
-#     # cloudflare_incidents = "0123456789abcdef0123456789abcdef"
-#   }
-#
-#   to = module.notifications.cloudflare_notification_policy.this[each.key]
-#   id = "${var.cloudflare_account_id}/${each.value}"
-# }
+# An entry is a no-op once its resource is in state, and can be removed after
+# the apply that adopts it.
+import {
+  for_each = var.notification_webhook_import_ids
+
+  to = module.notifications.cloudflare_notification_policy_webhooks.this[each.key]
+  id = "${var.cloudflare_account_id}/${each.value}"
+}
+
+import {
+  # A policy whose zone_keys do not resolve is held back from the module and
+  # reported by preflight, so its import would have no target.
+  for_each = {
+    for key, id in var.notification_policy_import_ids : key => id
+    if contains(keys(local.policies), key)
+  }
+
+  to = module.notifications.cloudflare_notification_policy.this[each.key]
+  id = "${var.cloudflare_account_id}/${each.value}"
+}

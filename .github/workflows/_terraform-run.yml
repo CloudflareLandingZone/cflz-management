@@ -141,13 +141,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # MODULES_APP_ID and MODULES_APP_PRIVATE_KEY are deliberately not checked
+      # here: they are only needed for private module forks, and modules-auth
+      # validates them itself when it has a repository to read.
       - name: Check inputs and required configuration
-        # Scoped to this step rather than the job: the App private key is only
-        # needed for a presence check here and by the token step below, so no
-        # other step gets it in its environment.
-        env:
-          MODULES_APP_ID: ${{ vars.MODULES_APP_ID }}
-          MODULES_APP_PRIVATE_KEY: ${{ secrets.MODULES_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           case "$MODE" in
@@ -161,8 +158,6 @@ jobs:
           [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY")
           [[ -n "${TF_BACKEND_BUCKET:-}"     ]] || missing+=("variable TF_BACKEND_BUCKET")
           [[ -n "${TF_BACKEND_ENDPOINT:-}"   ]] || missing+=("variable TF_BACKEND_ENDPOINT")
-          [[ -n "${MODULES_APP_ID:-}"        ]] || missing+=("variable MODULES_APP_ID")
-          [[ -n "${MODULES_APP_PRIVATE_KEY:-}" ]] || missing+=("secret MODULES_APP_PRIVATE_KEY")
           [[ -d "$LAYER_DIR"                 ]] || missing+=("layer directory $LAYER_DIR")
           [[ -d "$ACCOUNT_DIR"               ]] || missing+=("account directory $ACCOUNT_DIR")
           if [[ ${#missing[@]} -gt 0 ]]; then
@@ -220,8 +215,8 @@ jobs:
             *)   echo "::warning title=Token did not verify::/accounts/$account_id/tokens/verify returned HTTP $code. The token may be revoked, expired, or not scoped to this account. Continuing - Terraform will give the authoritative error." ;;
           esac
 
-      # Module sources point at the private modules repository, which
-      # GITHUB_TOKEN cannot read. Must run before `terraform init`.
+      # Only does anything for private module forks, which GITHUB_TOKEN cannot
+      # read; with Registry sources it skips itself. Must run before `terraform init`.
       - uses: ./.github/actions/modules-auth
         with:
           app-id: ${{ vars.MODULES_APP_ID }}

@@ -12,9 +12,11 @@
 #     "https://api.cloudflare.com/client/v4/accounts/<account_id>/challenges/widgets" \
 #     | jq -r '.result[] | [.sitekey, .name, (.domains | join(","))] | @tsv'
 #
-# If that returns widgets matching what turnstile.tfvars declares, uncomment the
-# block below and map each logical key to its EXISTING sitekey. The import id is
-# "<account_id>/<sitekey>". `import` blocks are resolved at plan time, so the
+# If that returns widgets matching what turnstile.tfvars declares, map each
+# logical key to its EXISTING sitekey in turnstile_widget_import_ids, in that
+# account's turnstile.tfvars - never in this file: every account runs this same
+# code, so a sitekey written here would be imported in every account. The import
+# id is "<account_id>/<sitekey>". `import` blocks are resolved at plan time, so the
 # saved plan the pipeline applies already carries the import - no `terraform
 # import` CLI run and no local init.
 #
@@ -22,16 +24,15 @@
 # at Cloudflare today against turnstile.tfvars, and a hostname somebody added in
 # the dashboard shows up there as a removal.
 #
-# Once every widget is in state this file can be deleted - unlike the gateway
+# Once a widget is in state its entry can be removed - unlike the gateway
 # import, nothing here is a singleton that cannot be created.
 #
-# import {
-#   for_each = {
-#     # <logical key in turnstile_widgets> = "<existing sitekey>"
-#     # primary   = "0x4AAAAAAA..."
-#     # marketing = "0x4AAAAAAA..."
-#   }
-#
-#   to = module.turnstile.cloudflare_turnstile_widget.this[each.key]
-#   id = "${var.cloudflare_account_id}/${each.value}"
-# }
+# Every import below loops only over these opt-in variables, so CI still plans
+# this layer offline for accounts that leave them unset. Keep the list exact.
+# ci-offline-plan: opt-in-imports turnstile_widget_import_ids
+import {
+  for_each = var.turnstile_widget_import_ids
+
+  to = module.turnstile.cloudflare_turnstile_widget.this[each.key]
+  id = "${var.cloudflare_account_id}/${trimspace(each.value)}"
+}

@@ -1,6 +1,6 @@
 # Cloudflare Landing Zone: Gateway and Access baseline (source material for HLD)
 
-Summary of the Cloudflare One Gateway (Secure Web Gateway) and Access rules as implemented, for use when filling in the Zero Trust / SSE section of a High-Level Design. Written from the code at `main` @ `4ae43c7` on 2026-10-27, with the Gateway lists, DLP profiles and DNS locations added on 2026-11-24. Where this document and the code disagree, the code wins.
+Summary of the Cloudflare One Gateway (Secure Web Gateway) and Access rules as implemented, for use when filling in the Zero Trust / SSE section of a High-Level Design. Written from the code at `main` @ `4ae43c7` on 2026-10-27, with the Gateway lists, DLP profiles and DNS locations added on 2026-11-24, and the Gateway sample accounts, imports and known issues updated on 2026-12-18. Where this document and the code disagree, the code wins.
 
 **Source of truth:**
 
@@ -10,15 +10,16 @@ Summary of the Cloudflare One Gateway (Secure Web Gateway) and Access rules as i
   - Guards: `preflight.tf`
   - Platform defaults: `defaults.auto.tfvars`
   - Lists, DLP profiles, DNS locations: `lists.tf`, `dlp_profiles.tf`, `dns_locations.tf`
-- Gateway module: `modules/gateway/`
+  - Adopting existing settings and policies: `imports.tf`
+- Gateway module: `CloudflareLandingZone/lz-gateway/cloudflare` on the Terraform Registry (repository `terraform-cloudflare-lz-gateway`), at the version pinned in `gateway.tf`
   - Expression compiler and policy guards: `locals.tf`, `main.tf`
   - Account settings and inspection CA: `settings.tf`, `certificate.tf`, `locals.settings.tf`
-- Modules the gateway layer also calls: `modules/zerotrust_list/`, `modules/dlp_profile/`, `modules/dns_location/`
+- Modules the gateway layer also calls: `lz-zerotrust-list`, `lz-dlp-profile`, `lz-dns-location` (same Registry namespace)
 - Access layer: `deployment/layers/zerotrust/`
   - Assembly: `locals.tf`
   - Guards: `preflight.tf`
   - Platform defaults: `defaults.auto.tfvars`
-- Access module: `modules/zerotrust/`
+- Access module: `CloudflareLandingZone/lz-zerotrust/cloudflare` (repository `terraform-cloudflare-lz-zerotrust`)
 - Per-account config: `deployment/accounts/<account>/gateway.tfvars` and `zerotrust.tfvars`
 
 The account values in sections A6 and B6 are sample/placeholder data (RFC 5737 IPs, example.com, zeroed UUIDs).
@@ -47,8 +48,9 @@ The two layers are built differently, and the HLD should not describe them the s
   - `identity` terms (`user_emails`, `user_group_names`, `user_group_emails`, `user_group_ids`, `user_email_list_keys`) are OR'd
   - Raw `traffic_expression`, `identity_expression` and `device_posture_expression` are escape hatches. They replace the compiled expression for that dimension; setting both is refused.
 - **Precedence.** Gateway walks each builder in ascending precedence and stops at the first allow or block that matches. Precedence must be **unique across the whole account, all builders together** (module precondition; Cloudflare returns 409 otherwise). Precedence below `reserved_precedence_ceiling` (100) belongs to the baseline and is refused for account policies.
-- **Policy identity.** The module keys policies by lowercased `name`. Renaming a policy destroys and recreates it.
-- **Account settings are a singleton.** `gateway_settings` (TLS decryption, inspection mode, antivirus, sandbox, block page, etc.) defaults to `null`, which leaves the Zero Trust dashboard authoritative.
+- **Policy identity.** The module keys policies by lowercased `name`. Renaming a policy destroys and recreates it. The `gateway_policies` key is a handle for the layer's checks only, so renaming it changes nothing at Cloudflare.
+- **Account settings are a singleton.** `gateway_settings` (TLS decryption, inspection mode, antivirus, sandbox, block page, etc.) defaults to `null`, which leaves the Zero Trust dashboard authoritative. When it is set, `imports.tf` adopts the existing object (import id: the account ID) instead of the first apply overwriting it. Setting it back to `null` leaves the last configuration at Cloudflare.
+- **Adopting dashboard policies.** `gateway_policy_import_ids` maps a policy `name` to an existing rule ID, and `imports.tf` imports it (`<account_id>/<rule_id>`). Lists, DLP profiles, DNS locations and the inspection CA are not imported.
 - **Inspection CA.** `gateway_inspection_certificate` optionally generates and activates the root CA Gateway presents (default validity 1,826 days, `create_before_destroy`). Distributing that root to devices is out of scope for Terraform.
 
 ## A2. Global parameters (effective platform defaults)
@@ -67,16 +69,17 @@ The two layers are built differently, and the HLD should not describe them the s
 | `gateway_dns_locations` | `{}` | Gateway DNS locations (sites), per account |
 | `gateway_quarantine_file_types` | `[]` | Must be one of: exe, pdf, doc, docm, docx, rtf, ppt, pptx, xls, xlsm, xlsx, zip, rar |
 | `reserved_precedence_ceiling` | `100` | Precedence below this is baseline-only |
-| `restricted_actions` | `[]` | Gateway actions refused for account and baseline policies. See issue 6 |
+| `restricted_actions` | `[]` | Gateway actions refused for account and baseline policies. `["off"]` therefore also refuses the baseline bypass rules |
 | `default_block_notification` | `enabled = true`, msg "This request was blocked by your organisation's internet policy." | WARP client notification for every block policy that sets none of its own (baseline and account). Variable default is `null`; no `support_url` is set |
 | `default_untrusted_cert_action` | `error` | Applied to every account HTTP **allow** policy that sets nothing, so dashboard edits show as drift |
 | `allow_dlp_payload_logging` | `false` | Guard: storing matched DLP content in logs |
 | `allow_disabling_dnssec_validation` | `false` | Guard: per-policy DNSSEC opt-out |
 | `allow_untrusted_certificate_pass_through` | `false` | Guard: silently serving sites with invalid certificates |
-| `allow_uninspected_http_policies` | `false` | Guard: HTTP policies while TLS decryption is off or unmanaged |
+| `allow_uninspected_http_policies` | `false` | Guard: account or baseline HTTP policies while TLS decryption is off or unmanaged |
 | `allow_antivirus_fail_closed` | `false` | Guard: blocking every file that could not be scanned |
 | `gateway_settings` | `null` (unmanaged) | Account-level Gateway configuration |
 | `gateway_inspection_certificate` | `null` (unmanaged) | Generate and activate the inspection CA |
+| `gateway_policy_import_ids` | `{}` | Dashboard policies to adopt, by `name` → existing rule ID |
 
 ## A3. Baseline catalogue
 
@@ -118,7 +121,7 @@ All entries are enabled, apply to every user and device (no identity, posture, s
 - an account or baseline policy uses an action in `restricted_actions`;
 - an account policy enables DLP payload logging without `allow_dlp_payload_logging`;
 - an account policy disables DNSSEC validation without `allow_disabling_dnssec_validation`;
-- account HTTP policies (other than `off`) exist while TLS decryption is off or `gateway_settings` is unmanaged, without `allow_uninspected_http_policies` (see issue 4);
+- account or selected baseline HTTP policies (other than `off`) exist while TLS decryption is off or `gateway_settings` is unmanaged, without `allow_uninspected_http_policies`;
 - a policy or `default_untrusted_cert_action` uses `pass_through` without `allow_untrusted_certificate_pass_through`;
 - a policy names a list, DLP profile or DNS location key the account does not define (`gateway_dlp_profile_keys` included);
 - a policy reads a list through a selector its type does not suit (DOMAIN for domain/host/SNI, IP for IP, URL for URL, EMAIL for identity email);
@@ -155,11 +158,11 @@ All entries are enabled, apply to every user and device (no identity, posture, s
 - `default_untrusted_cert_action` is pass_through, block or error;
 - list, DLP profile and DNS location keys match `^[a-z0-9_]+$` and their names are unique.
 
-**Lists (`modules/zerotrust_list`).** The plan fails when an entry does not fit the list type (IP, hostname, email, URL without a trailing slash, AAGUID, serial), an IP entry is not in the canonical form Cloudflare stores, an entry is duplicated (DOMAIN and EMAIL compared lower-cased), the list is empty, or it exceeds `max_items` (1,000).
+**Lists (`lz-zerotrust-list`).** The plan fails when an entry does not fit the list type (IP, hostname, email, URL without a trailing slash, AAGUID, serial), an IP entry is not in the canonical form Cloudflare stores, an entry is duplicated (DOMAIN and EMAIL compared lower-cased), the list is empty, or it exceeds `max_items` (1,000).
 
-**DLP profiles (`modules/dlp_profile`).** The plan fails when the profile has no entries or every entry is disabled, two entries share a name, a pattern does not compile under RE2, or a pattern matches the empty string (and so every request body). `allowed_match_count` must be 0 to 1,000.
+**DLP profiles (`lz-dlp-profile`).** The plan fails when the profile has no entries or every entry is disabled, two entries share a name, a pattern does not compile under RE2, or a pattern matches the empty string (and so every request body). `allowed_match_count` must be 0 to 1,000.
 
-**DNS locations (`modules/dns_location`).** The plan fails when every endpoint is off, the IPv4 endpoint is on with no source `networks` and no dedicated address pair, a source network is wider than /24 or off its boundary, or an IPv6, DoH or DoT endpoint answers any source (DoH without `require_token`) and `allow_unrestricted_endpoints` is not set.
+**DNS locations (`lz-dns-location`).** The plan fails when every endpoint is off, the IPv4 endpoint is on with no source `networks` and no dedicated address pair, a source network is wider than /24 or off its boundary, or an IPv6, DoH or DoT endpoint answers any source (DoH without `require_token`) and `allow_unrestricted_endpoints` is not set.
 
 ## A5. Tenant extension points
 
@@ -182,56 +185,58 @@ All entries are enabled, apply to every user and device (no identity, posture, s
 - **Lists:** `threat_feed_domains` (DOMAIN, placeholder example.net), read by `block_threat_feed_domains`.
 - **DNS locations:** `head_office` (203.0.113.0/24, IPv4 plus DoH with `require_token`) and `guest_wifi` (198.51.100.128/25, IPv4 only). EDIT the networks.
 - **Quarantine file types:** exe, zip, rar.
-- **Not selected:** `block_disallowed_content` (no content categories set) and `bypass_trusted_applications` (the bypass is done by an account policy at HTTP 110 instead).
-- **`gateway_settings`:** not set, so TLS decryption is unmanaged (see issue 2).
+- **Not selected:** `block_disallowed_content` (no content categories set) and `bypass_trusted_applications` (the bypass is done by an account policy at HTTP 3010 instead).
+- **`gateway_settings`:** `tls_decrypt.enabled = true`, with `gateway_inspection_certificate = {}` so the module generates and activates the CA. The file's comments ask for a two-step rollout on a real account: certificate first with `allow_uninspected_http_policies = true`, then decryption once every device trusts the root. `imports.tf` adopts the existing settings object on the first apply.
+
+**Precedence bands.** Unique account-wide, so each builder has its own band: DNS 1000–1199, network 2000–2999, HTTP 3000–3399.
 
 **DNS policies**
 
 | Key | Name | Action | Prec. | Match |
 |---|---|---|---|---|
-| `block_public_dns_resolvers` | Block third-party DNS resolvers | block | 100 | domains: dns.google, cloudflare-dns.com, one.one.one.one, dns.quad9.net, doh.opendns.com, dns.nextdns.io, dns.adguard-dns.com, doh.cleanbrowsing.org, doh.dns.sb, dns.alidns.com |
-| `block_newly_registered_domains` | Block newly registered domains | block | 110 | content: New Domains, Newly Seen Domains |
-| `block_peer_to_peer` | Block peer-to-peer file sharing | block | 120 | content: Peer-to-Peer |
-| `block_known_bad_domains` | Block known bad domains | block | 130 | domains: a-really-bad-website.net (placeholder) |
-| `block_threat_feed_domains` | Block threat feed domains | block | 170 | domain list: threat_feed_domains |
-| `enforce_safesearch_on_guest_wifi` | Enforce SafeSearch on guest Wi-Fi | safesearch | 180 | DNS location: guest_wifi |
+| `block_public_dns_resolvers` | Block third-party DNS resolvers | block | 1000 | domains: dns.google, cloudflare-dns.com, one.one.one.one, dns.quad9.net, doh.opendns.com, dns.nextdns.io, dns.adguard-dns.com, doh.cleanbrowsing.org, doh.dns.sb, dns.alidns.com |
+| `block_newly_registered_domains` | Block newly registered domains | block | 1010 | content: New Domains, Newly Seen Domains |
+| `block_peer_to_peer` | Block peer-to-peer file sharing | block | 1020 | content: Peer-to-Peer |
+| `block_known_bad_domains` | Block known bad domains | block | 1030 | domains: a-really-bad-website.net (placeholder) |
+| `block_threat_feed_domains` | Block threat feed domains | block | 1070 | domain list: threat_feed_domains |
+| `enforce_safesearch_on_guest_wifi` | Enforce SafeSearch on guest Wi-Fi | safesearch | 1080 | DNS location: guest_wifi |
+| `block_streaming_during_work_hours` | Block streaming during work hours | block | 1100 | domain: example.com. **Disabled.** Schedule Europe/London, Mon–Fri 09:00–12:30 and 13:30–17:30 |
 
 **Network policies.** Each allow sits immediately above the block it exempts.
 
 | Key | Name | Action | Prec. | Match |
 |---|---|---|---|---|
-| `allow_sanctioned_smtp_relay` | Allow the sanctioned SMTP relay | allow | 100 | 203.0.113.25/32, tcp/587. EDIT |
-| `block_direct_smtp` | Block direct outbound SMTP | block | 110 | tcp 25, 465, 587 |
-| `allow_sanctioned_admin_endpoints` | Allow sanctioned administrative endpoints | allow | 120 | 198.51.100.0/24, tcp 22, 3389. EDIT |
-| `block_insecure_admin_ports` | Block outbound administrative ports | block | 130 | tcp 22, 23, 445, 3389 |
-| `block_encrypted_dns_transports` | Block DNS-over-TLS and DNS-over-QUIC | block | 140 | tcp/udp 853 |
-| `block_third_party_resolver_addresses` | Block third-party resolvers by address | block | 150 | 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1, 9.9.9.9, 149.112.112.112, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15 on tcp/udp 53 and 443 |
-| `block_p2p_and_tor_ports` | Block peer-to-peer and Tor ports | block | 160 | tcp/udp 6881–6889, 9001, 9030, 9050, 9051 |
+| `allow_sanctioned_smtp_relay` | Allow the sanctioned SMTP relay | allow | 2000 | 203.0.113.25/32, tcp/587. EDIT |
+| `block_direct_smtp` | Block direct outbound SMTP | block | 2010 | tcp 25, 465, 587 |
+| `allow_sanctioned_admin_endpoints` | Allow sanctioned administrative endpoints | allow | 2020 | 198.51.100.0/24, tcp 22, 3389. EDIT |
+| `block_insecure_admin_ports` | Block outbound administrative ports | block | 2030 | tcp 22, 23, 445, 3389 |
+| `block_encrypted_dns_transports` | Block DNS-over-TLS and DNS-over-QUIC | block | 2040 | tcp/udp 853 |
+| `block_third_party_resolver_addresses` | Block third-party resolvers by address | block | 2050 | 8.8.8.8, 8.8.4.4, 1.1.1.1, 1.0.0.1, 9.9.9.9, 149.112.112.112, 208.67.222.222, 208.67.220.220, 94.140.14.14, 94.140.15.15 on tcp/udp 53 and 443 |
+| `block_p2p_and_tor_ports` | Block peer-to-peer and Tor ports | block | 2060 | tcp/udp 6881–6889, 9001, 9030, 9050, 9051 |
 
 **HTTP policies**
 
 | Key | Name | Action | Prec. | Match | Notes |
 |---|---|---|---|---|---|
-| `inspect_saas_authentication_endpoints` | Inspect SaaS authentication endpoints | on (inspect) | 100 | hosts: login.microsoftonline.com, login.microsoft.com, login.windows.net, accounts.google.com | Keeps sign-in decrypted so tenant headers can be added |
-| `bypass_trusted_applications` | Do not inspect trusted applications | off | 110 | application: Microsoft 365 | |
-| `restrict_microsoft_365_tenants` | Restrict Microsoft 365 to corporate tenants | allow | 120 | the three Microsoft login hosts | **Disabled.** Intended to inject `Restrict-Access-To-Tenants` / `Restrict-Access-Context`. See issue 3 |
-| `restrict_google_workspace_tenants` | Restrict Google Workspace to corporate domains | allow | 130 | domain: google.com | **Disabled.** Intended to inject `X-GoogApps-Allowed-Domains`. See issue 3 |
-| `allow_sanctioned_software_sources` | Allow downloads from sanctioned software sources | allow | 200 | domain: example.org | EDIT. Exempts these domains from every HTTP policy below it |
-| `block_high_risk_downloads` | Block high-risk file downloads | block | 210 | download: exe, msi, iso, ps1, vbs, bat | |
-| `block_uploads_to_generative_ai` | Block uploads to unsanctioned generative AI | block | 220 | application "Generative AI" AND upload: pdf, doc, docx, xls, xlsx, ppt, pptx, txt, csv, zip | |
-| `block_uploads_to_unmanaged_storage` | Block uploads to unmanaged storage | block | 230 | domain example.org AND upload: pdf, docx, xlsx | Placeholder domain |
-| `isolate_low_reputation_sites` | Isolate low-reputation sites | isolate | 300 | content: New Domains, Newly Seen Domains, Parked & For Sale Domains | Needs Browser Isolation on the plan |
-| `isolate_contractor_browsing` | Isolate contractor browsing | isolate | 310 | identity: user group "Contractors" | Identity-only, no traffic selector |
-| `block_streaming_during_work_hours` | Block streaming during work hours | block | 400 | domain: example.com | **Disabled.** Schedule Europe/London, Mon–Fri 09:00–12:30 and 13:30–17:30 |
+| `inspect_saas_authentication_endpoints` | Inspect SaaS authentication endpoints | on (inspect) | 3000 | hosts: login.microsoftonline.com, login.microsoft.com, login.windows.net, accounts.google.com | Keeps sign-in decrypted so tenant headers can be added |
+| `bypass_trusted_applications` | Do not inspect trusted applications | off | 3010 | application: Microsoft 365 | |
+| `restrict_microsoft_365_tenants` | Restrict Microsoft 365 to corporate tenants | allow | 3020 | the three Microsoft login hosts | **Disabled.** Intended to inject `Restrict-Access-To-Tenants` / `Restrict-Access-Context`. See issue 1 |
+| `restrict_google_workspace_tenants` | Restrict Google Workspace to corporate domains | allow | 3030 | domain: google.com | **Disabled.** Intended to inject `X-GoogApps-Allowed-Domains`. See issue 1 |
+| `allow_sanctioned_software_sources` | Allow downloads from sanctioned software sources | allow | 3100 | domain: example.org | EDIT. Exempts these domains from every HTTP policy below it |
+| `block_high_risk_downloads` | Block high-risk file downloads | block | 3110 | download: exe, msi, iso, ps1, vbs, bat | |
+| `block_uploads_to_generative_ai` | Block uploads to unsanctioned generative AI | block | 3120 | application "Generative AI" AND upload: pdf, doc, docx, xls, xlsx, ppt, pptx, txt, csv, zip | |
+| `block_uploads_to_unmanaged_storage` | Block uploads to unmanaged storage | block | 3130 | domain example.org AND upload: pdf, docx, xlsx | Placeholder domain |
+| `isolate_low_reputation_sites` | Isolate low-reputation sites | isolate | 3200 | content: New Domains, Newly Seen Domains, Parked & For Sale Domains | Needs Browser Isolation on the plan |
+| `isolate_contractor_browsing` | Isolate contractor browsing | isolate | 3210 | identity: user group "Contractors" | Identity-only, no traffic selector |
 
 Every HTTP allow above gets `untrusted_cert_action = error` from the platform default.
 
 ### account_b
 
-- **Baseline selected:** `block_security_threats`, `block_security_threats_http`, using the platform default categories (Command and Control & Botnet, Malware).
+- **Baseline selected:** `block_security_threats` only, using the platform default categories (Command and Control & Botnet, Malware). `block_security_threats_http` is left out because TLS decryption is not managed on this account: without it the HTTP rule would see plaintext HTTP alone, and the layer refuses the plan. It belongs in the change that turns inspection on.
 - **Account policy:** `block_traffic_from_unknown_ranges` ("Block traffic from unknown source ranges"), network, block, precedence 100. Match is `negate = true` on `source_ip_list_keys = ["corporate_ranges"]`, an IP list holding 198.51.100.0/24 and 192.0.2.0/24, so anything from outside those ranges is blocked.
 - **Not used:** content categories, bypass, DLP, quarantine.
-- **`gateway_settings`:** not set (see issue 4).
+- **`gateway_settings`:** not set, so the dashboard stays authoritative and no HTTP policy is defined.
 
 # Part B: Access
 
@@ -244,7 +249,7 @@ Every HTTP allow above gets `untrusted_cert_action = error` from the platform de
   - **Access groups**: reusable audiences.
   - **Access policies**: reusable, account-level. A decision plus `include` / `exclude` / `require` rule sets.
   - **Access applications**: attach policies by key, in evaluation order.
-- **Rule sets.** Each value in a rule set becomes its own Cloudflare rule. Cloudflare then applies `include` as any-of, `require` as all-of and `exclude` as none-of (see issue 7).
+- **Rule sets.** Each value in a rule set becomes its own Cloudflare rule. Cloudflare then applies `include` as any-of, `require` as all-of and `exclude` as none-of (see issue 2).
 - **Policy order is evaluation order.** The first matching policy decides, so deny policies go first. The layer preserves list order.
 - **Identity is the name.** The module keys every object by lowercased `name`, so renaming one destroys and recreates it. Keys are handles only.
 - **Application destinations.** `domain` is always prepended to `destinations`, so an application cannot omit its own hostname. `extra_destinations` can be public (hostname/URI, wildcards allowed) or private (hostname, CIDR, protocol, port range, virtual network).
@@ -372,23 +377,27 @@ The bare `account-a-admin.pages.dev` hostname is listed on purpose: protecting o
 
 Flag these in the HLD; do not treat them as design intent.
 
-1. **account_a `gateway.tfvars` cannot plan: precedence collides across builders.** DNS uses 100–130 (plus 170 and 180), network 100–160 and HTTP 100–130, so 100, 110, 120 and 130 are each used three times. The module requires precedence to be unique across the whole account. The file's header comment ("each have their own precedence sequence") and the layer's `gateway_policies` description ("Evaluation order within this policy's type") describe per-builder numbering, which contradicts the module and the baseline catalogue comment.
-2. **account_a Gateway also fails the uninspected-HTTP guard.** It defines HTTP policies but leaves `gateway_settings` unset, so TLS decryption is "unmanaged" and `allow_uninspected_http_policies` is false.
-3. **Tenant restriction headers are never sent.** `restrict_microsoft_365_tenants` and `restrict_google_workspace_tenants` set `settings.add_headers`, but neither the layer variable nor the module has that attribute, and Terraform drops undeclared object attributes without error. Enabling either rule would create a plain HTTP allow with no headers. For Google, that is an allow on google.com that exempts all Google traffic from every HTTP policy below it (including the download and upload blocks) and restricts nothing. Both ship `enabled = false`.
-4. **Baseline HTTP policies are not covered by the uninspected-HTTP guard when `gateway_settings` is null.** The layer check only scans account `gateway_policies`, and the module check only exists when the settings resource does. account_b plans cleanly with `block_security_threats_http` while inspection is unmanaged; unless TLS decryption is already on in the dashboard, that rule only sees plaintext HTTP.
-5. **The Gateway layer has no `imports.tf`.** `gateway.tf`, `variables.tf` and the module's `settings.tf` all say the account configuration singleton is adopted by an import block in the layer. None exists, so the first apply that sets `gateway_settings` writes the object from config alone, and dashboard-only values are at risk of being dropped.
-6. **`restricted_actions = ["off"]` also blocks the baseline bypass.** The `defaults.auto.tfvars` comment says it stops inspection being turned off "outside the baseline", but the precondition checks selected baseline policies too, so `bypass_trusted_applications` would be refused.
-7. **Access `require` semantics are misdescribed.** The layer's `access_policies` description says "A rule set is an OR across everything named in it". Each value becomes a separate Cloudflare rule, and Cloudflare ANDs `require` rules. That is what account_a relies on (MFA AND Entra ID). But two values in one `require` field (for example two country codes) would demand both, which can never match.
-8. **Gateway policy identity is the name, not the key.** The `gateway_policies` description says renaming the key destroys and recreates the policy. The module keys by name, so a key rename is a no-op and a name rename is a recreate. (The Access layer describes this correctly.)
-9. **Stale comment in account_a `gateway.tfvars`.** `allow_sanctioned_software_sources` says the baseline quarantine rule is at HTTP precedence 40. It is at 60; 40 is the DNS content baseline.
-10. **Placeholders that make account_a rules inert or harmful until edited:**
+1. **Tenant restriction headers are never sent.** `restrict_microsoft_365_tenants` and `restrict_google_workspace_tenants` set `settings.add_headers`, but neither the layer variable nor the module has that attribute, and Terraform drops undeclared object attributes without error. Enabling either rule would create a plain HTTP allow with no headers. For Google, that is an allow on google.com that exempts all Google traffic from every HTTP policy below it (including the download and upload blocks) and restricts nothing. Both ship `enabled = false`.
+2. **Access `require` semantics are misdescribed.** The layer's `access_policies` description says "A rule set is an OR across everything named in it". Each value becomes a separate Cloudflare rule, and Cloudflare ANDs `require` rules. That is what account_a relies on (MFA AND Entra ID). But two values in one `require` field (for example two country codes) would demand both, which can never match.
+3. **Placeholders that make account_a rules inert or harmful until edited:**
     - the DLP patterns in `internal_identifiers` (they match this repo's sample formats, not a real organisation's);
     - the `threat_feed_domains` list entry (example.net);
     - the DNS location networks, which must be each site's public egress range;
     - the SMTP relay address;
-    - the bastion range 198.51.100.0/24, which means precedence 130 blocks **all** outbound SSH, Telnet, SMB and RDP;
+    - the bastion range 198.51.100.0/24, which means precedence 2030 blocks **all** outbound SSH, Telnet, SMB and RDP;
     - example.org for software sources and unmanaged storage;
     - `a-really-bad-website.net`, example.com for streaming;
     - the Microsoft and Google tenant values.
-11. **`GETTING_STARTED.md` does not exist.** It is referenced from `deployment/layers/zerotrust/organization_lookup.tf` and `deployment/accounts/account_a/zerotrust.tfvars` as the place to find team-name bootstrap steps.
-12. **Access sample gaps worth a design decision:** `allowed_email_domains` is empty and the dashboard is unlocked on both accounts; account_b has no deny policy and no MFA requirement; account_a's "Staff" group is unused; and no posture check is enforced anywhere (see Part C).
+4. **`GETTING_STARTED.md` does not exist.** It is referenced from `deployment/layers/zerotrust/organization_lookup.tf` and `deployment/accounts/account_a/zerotrust.tfvars` as the place to find team-name bootstrap steps.
+5. **Access sample gaps worth a design decision:** `allowed_email_domains` is empty and the dashboard is unlocked on both accounts; account_b has no deny policy and no MFA requirement; account_a's "Staff" group is unused; and no posture check is enforced anywhere (see Part C).
+
+**Resolved on 2026-12-18** (listed in earlier drafts of this document; no longer issues):
+
+- account_a Gateway precedence collided across builders. It now uses one band per builder (DNS 1000s, network 2000s, HTTP 3000s), and the layer and file comments describe account-wide uniqueness.
+- account_a defined HTTP policies with TLS decryption unmanaged. It now sets `tls_decrypt.enabled = true` with a module-generated CA.
+- account_a put a schedule on an HTTP policy. `block_streaming_during_work_hours` is now a DNS policy at 1100.
+- The uninspected-HTTP guard skipped baseline HTTP policies when `gateway_settings` was null. The layer check now includes selected baseline HTTP policies, and account_b no longer selects `block_security_threats_http`.
+- The Gateway layer had no `imports.tf`. It now adopts the settings singleton whenever `gateway_settings` is set, and dashboard policies listed in `gateway_policy_import_ids`.
+- The `gateway_policies` description said renaming the key recreates a policy. It now says the module keys by `name`.
+- The `restricted_actions` comment said `["off"]` spared the baseline. It now says the baseline bypass is refused too.
+- account_a `gateway.tfvars` gave the baseline quarantine rule the wrong precedence (40). The comment now says 60.

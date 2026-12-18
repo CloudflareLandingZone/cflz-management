@@ -1,11 +1,19 @@
 # Account: account_b - Cloudflare Gateway (Secure Web Gateway).
 #
-# A smaller deployment than account_a: the platform threat baseline and one
-# account rule, with no TLS inspection bypass and no DLP profiles yet.
+# A smaller deployment than account_a: the DNS threat baseline and one account
+# rule, with no TLS inspection and no DLP profiles yet.
+#
+# gateway_settings is left unmanaged, so TLS decryption is not something this
+# account asserts. block_security_threats_http is therefore not selected:
+# Gateway only applies an HTTP policy to HTTPS it has decrypted, so without
+# inspection that rule would see plaintext HTTP alone while the dashboard listed
+# it as active, and the layer refuses the plan for exactly that. Add it back in
+# the change that turns inspection on - gateway_inspection_certificate and
+# gateway_settings.tls_decrypt, as account_a does - once every device trusts
+# the CA.
 
 gateway_baseline_policies = [
   "block_security_threats",
-  "block_security_threats_http",
 ]
 
 # Nothing is exempted from inspection on this account example.

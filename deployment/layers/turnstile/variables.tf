@@ -80,6 +80,31 @@ variable "turnstile_widgets" {
   }
 }
 
+variable "turnstile_widget_import_ids" {
+  description = <<-EOT
+    Widgets that already exist at Cloudflare, to adopt into state rather than
+    create: a key from turnstile_widgets => that widget's existing sitekey. See
+    imports.tf.
+
+    Set per account, in turnstile.tfvars: this layer's code is shared by every
+    account, so an adoption written into imports.tf itself would be attempted
+    in all of them. An entry is a no-op once the widget is in state, and can be
+    removed after the apply that adopts it.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for key in keys(var.turnstile_widget_import_ids) : contains(keys(var.turnstile_widgets), key)])
+    error_message = "Every turnstile_widget_import_ids key must match an entry in turnstile_widgets. That entry's settings are what the adopted widget is then held to."
+  }
+
+  validation {
+    condition     = alltrue([for sitekey in values(var.turnstile_widget_import_ids) : startswith(trimspace(sitekey), "0x")])
+    error_message = "turnstile_widget_import_ids values must be existing sitekeys (they start with 0x), from GET /accounts/<account_id>/challenges/widgets."
+  }
+}
+
 variable "default_widget_mode" {
   type        = string
   description = "Mode for a widget that does not state one. Set in defaults.auto.tfvars."

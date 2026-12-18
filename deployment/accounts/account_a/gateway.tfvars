@@ -2,18 +2,25 @@
 #
 # A baseline meant to be dropped onto a new account and then edited.
 #
-# Three enforcement pipelines: dns, network and http each have their own precedence sequence
-# Gateway stops at the first allow or block it matches within one.
+# Three enforcement pipelines: dns, network and http. Gateway walks each one in
+# ascending precedence and stops at the first allow or block it matches.
+#
+# PRECEDENCE IS UNIQUE ACROSS THE WHOLE ACCOUNT, not per pipeline. Cloudflare
+# keeps every Gateway rule in one collection, so a dns and an http policy
+# sharing a number is rejected (409 "A rule with this precedence already
+# exists"), and the module fails the plan on it first. Each pipeline therefore
+# gets its own band of numbers; only the order within a band matters.
 #
 # Precedence below 100 is reserved for the platform baseline in
 # layers/gateway/locals.gateway.tf. The bands used below are:
 #
-#   dns      100-199   resolver-level blocks
-#   network  100-199   L4 blocks, each allow immediately above the block it exempts
-#   http     100-199   inspection decisions and SaaS tenant control
-#            200-299   content and payload blocks
-#            300-399   isolation
-#            400+      acceptable use
+#   dns      1000-1099  resolver-level blocks and location scoping
+#            1100-1199  acceptable use
+#   network  2000-2999  L4 blocks, each allow immediately above the block it exempts
+#   http     3000-3099  inspection decisions and SaaS tenant control
+#            3100-3199  content and payload blocks
+#            3200-3299  isolation
+#            3300+      acceptable use
 #
 # NAMES ARE RESOLVED AT PLAN TIME. Every category and application below is named
 # rather than numbered, and the layer resolves it against this account's own
@@ -28,9 +35,41 @@
 #   - gateway_dns_locations              each site's public egress range
 #   - allow_sanctioned_smtp_relay        the relay address
 #   - allow_sanctioned_admin_endpoints   the bastion ranges
-#   - restrict_microsoft_365_tenants     the tenant, then enable
-#   - restrict_google_workspace_tenants  the domain, then enable
+#   - restrict_microsoft_365_tenants     the tenant (do not enable yet, see the policy)
+#   - restrict_google_workspace_tenants  the domain (do not enable yet, see the policy)
 #   - allow_sanctioned_software_sources  the download mirrors this estate uses
+#   - gateway_inspection_certificate     roll out in two steps, see below
+
+# TLS inspection. Every HTTP policy in this file except the Do Not Inspect one
+# matches on something only visible after decryption (files, DLP, uploads,
+# isolation), so with inspection off they enforce nothing on HTTPS and the
+# layer refuses the plan.
+#
+# Cloudflare rejects tls_decrypt without an active CA, so the layer generates
+# and activates one. On a real account do this in two pull requests: first the
+# certificate alone with allow_uninspected_http_policies = true, then, once
+# every device on the Cloudflare One Client trusts the new root, turn
+# tls_decrypt on and remove the allow. Turning both on together gives every user
+# a certificate error on every HTTPS site.
+#
+# The account's Gateway configuration already exists in Cloudflare. Because
+# gateway_settings is set, layers/gateway/imports.tf adopts it on the first
+# apply instead of writing it from this block alone; read that plan for fields
+# it would clear.
+gateway_inspection_certificate = {}
+
+gateway_settings = {
+  tls_decrypt = { enabled = true }
+}
+
+# Policies already made in the dashboard are not matched by name: a policy here
+# with the same name becomes a second copy. To adopt one instead, map its name
+# to its existing rule ID (the query is in layers/gateway/imports.tf). Remove
+# the entry after the apply that adopts it.
+#
+# gateway_policy_import_ids = {
+#   "Block third-party DNS resolvers" = "00000000-0000-0000-0000-000000000000"
+# }
 
 # Platform baseline
 
@@ -42,7 +81,7 @@ gateway_baseline_policies = [
 ]
 
 # The core threat set, blocked at DNS and again at HTTP by the two baseline
-# Overrides the platform default in layers/gateway/defaults.auto.tfvars.
+# threat rules. Overrides the platform default in layers/gateway/defaults.auto.tfvars.
 gateway_security_categories = [
   "Command and Control & Botnet",
   "Malware",
@@ -56,7 +95,7 @@ gateway_security_categories = [
 ]
 
 # Nothing is exempted from inspection by the baseline
-# The account-level pair at HTTP 100/110 does it instead.
+# The account-level pair at HTTP 3000/3010 does it instead.
 gateway_bypass_applications = []
 
 # Whole application types can be bypassed too (baseline
@@ -106,7 +145,7 @@ gateway_dlp_profiles = {
 # without those policies appearing in the plan.
 gateway_lists = {
   # EDIT: a placeholder for an externally maintained feed. Read by
-  # block_threat_feed_domains at DNS precedence 170.
+  # block_threat_feed_domains at DNS precedence 1070.
   threat_feed_domains = {
     name        = "Threat feed domains"
     type        = "DOMAIN"
@@ -166,13 +205,13 @@ gateway_policies = {
   # DNS filtering is not a control a determined client has to cooperate with.
   # A browser or a piece of malware that speaks DNS-over-HTTPS to somebody else's
   # resolver never asks Gateway, so every policy in this builder is skipped.
-  # This rule removes the resolvers by name; the network rules at 140 and 150
+  # This rule removes the resolvers by name; the network rules at 2040 and 2050
   # remove the ones reached by address.
   block_public_dns_resolvers = {
     name        = "Block third-party DNS resolvers"
     type        = "dns"
     action      = "block"
-    precedence  = 100
+    precedence  = 1000
     description = "DNS-over-HTTPS and DNS-over-TLS providers, which a client can use to route around every other rule in this builder"
 
     # `domains` matches the domain and every subdomain of it.
@@ -202,7 +241,7 @@ gateway_policies = {
     name        = "Block newly registered domains"
     type        = "dns"
     action      = "block"
-    precedence  = 110
+    precedence  = 1010
     description = "Domains registered or first seen in the last 30 days, before any reputation exists for them"
 
     match = {
@@ -220,7 +259,7 @@ gateway_policies = {
     name        = "Block peer-to-peer file sharing"
     type        = "dns"
     action      = "block"
-    precedence  = 120
+    precedence  = 1020
     description = "Peer-to-peer trackers and clients. Tor and the commercial VPN providers are already covered by the Anonymizer security category in the baseline"
 
     match = {
@@ -238,7 +277,7 @@ gateway_policies = {
     name        = "Block known bad domains"
     type        = "dns"
     action      = "block"
-    precedence  = 130
+    precedence  = 1030
     description = "Domains this account has decided not to resolve, beyond what the security categories already cover"
 
     # Use `hosts` for one exact name rather than a domain and its subdomains.
@@ -259,7 +298,7 @@ gateway_policies = {
     name        = "Block threat feed domains"
     type        = "dns"
     action      = "block"
-    precedence  = 170
+    precedence  = 1070
     description = "Domains on the threat intelligence list, matched with every subdomain"
 
     match = {
@@ -279,11 +318,43 @@ gateway_policies = {
     name        = "Enforce SafeSearch on guest Wi-Fi"
     type        = "dns"
     action      = "safesearch"
-    precedence  = 180
+    precedence  = 1080
     description = "SafeSearch for every query arriving through the guest Wi-Fi DNS location"
 
     match = {
       dns_location_keys = ["guest_wifi"]
+    }
+  }
+
+  # Acceptable use rather than security, and off by default because it is the one
+  # rule here that people will notice. Working hours on weekdays only.
+  #
+  # A DNS policy rather than HTTP because Cloudflare only honours a schedule on
+  # dns and resolver policies.
+  block_streaming_during_work_hours = {
+    name        = "Block streaming during work hours"
+    type        = "dns"
+    action      = "block"
+    precedence  = 1100
+    description = "Bandwidth management rather than security"
+    enabled     = false
+
+    match = {
+      domains = ["example.com"]
+    }
+
+    schedule = {
+      time_zone = "Europe/London"
+      mon       = "09:00-12:30,13:30-17:30"
+      tue       = "09:00-12:30,13:30-17:30"
+      wed       = "09:00-12:30,13:30-17:30"
+      thu       = "09:00-12:30,13:30-17:30"
+      fri       = "09:00-12:30,13:30-17:30"
+    }
+
+    settings = {
+      block_reason       = "Streaming is not permitted during working hours."
+      block_page_enabled = true
     }
   }
 
@@ -299,7 +370,7 @@ gateway_policies = {
     name        = "Allow the sanctioned SMTP relay"
     type        = "network"
     action      = "allow"
-    precedence  = 100
+    precedence  = 2000
     description = "Mail submission to the relay the organisation runs"
 
     match = {
@@ -313,7 +384,7 @@ gateway_policies = {
     name        = "Block direct outbound SMTP"
     type        = "network"
     action      = "block"
-    precedence  = 110
+    precedence  = 2010
     description = "Outbound mail that does not go through the relay - the usual sign of a compromised host or an application nobody registered"
 
     match = {
@@ -328,13 +399,13 @@ gateway_policies = {
 
   # EDIT: the bastion ranges, before the block below it is applied to an estate
   # that administers anything over SSH or RDP. As shipped this allows a
-  # documentation range, which permits nothing real - the effect is that 130
+  # documentation range, which permits nothing real - the effect is that 2030
   # blocks all outbound administrative traffic.
   allow_sanctioned_admin_endpoints = {
     name        = "Allow sanctioned administrative endpoints"
     type        = "network"
     action      = "allow"
-    precedence  = 120
+    precedence  = 2020
     description = "SSH and RDP to the jump hosts the organisation operates, exempted from the block below"
 
     match = {
@@ -351,7 +422,7 @@ gateway_policies = {
     name        = "Block outbound administrative ports"
     type        = "network"
     action      = "block"
-    precedence  = 130
+    precedence  = 2030
     description = "SSH, Telnet, SMB and RDP bound for arbitrary internet hosts"
 
     match = {
@@ -369,7 +440,7 @@ gateway_policies = {
     name        = "Block DNS-over-TLS and DNS-over-QUIC"
     type        = "network"
     action      = "block"
-    precedence  = 140
+    precedence  = 2040
     description = "Encrypted DNS to a resolver that is not Gateway, on the transport that does not need a hostname to work"
 
     match = {
@@ -383,7 +454,7 @@ gateway_policies = {
   }
 
   # The other half of the resolver problem: a client that dials 8.8.8.8 or
-  # 1.1.1.1 directly never resolves a hostname, so the DNS rule at 100 never
+  # 1.1.1.1 directly never resolves a hostname, so the DNS rule at 1000 never
   # sees it. Port 443 is here because that is the DoH port; port 53 because
   # plaintext DNS to a third party is the same bypass with less effort.
   #
@@ -392,7 +463,7 @@ gateway_policies = {
     name        = "Block third-party resolvers by address"
     type        = "network"
     action      = "block"
-    precedence  = 150
+    precedence  = 2050
     description = "The public resolver addresses, on both the DNS and the DNS-over-HTTPS port, for clients that skip resolution entirely"
 
     match = {
@@ -423,7 +494,7 @@ gateway_policies = {
     name        = "Block peer-to-peer and Tor ports"
     type        = "network"
     action      = "block"
-    precedence  = 160
+    precedence  = 2060
     description = "The default BitTorrent range and the Tor relay and SOCKS ports"
 
     match = {
@@ -448,7 +519,7 @@ gateway_policies = {
     name        = "Inspect SaaS authentication endpoints"
     type        = "http"
     action      = "on"
-    precedence  = 100
+    precedence  = 3000
     description = "Sign-in endpoints stay decrypted so tenant restriction headers can be added to them, even though the rest of the application is bypassed below"
 
     match = {
@@ -467,7 +538,7 @@ gateway_policies = {
     name        = "Do not inspect trusted applications"
     type        = "http"
     action      = "off"
-    precedence  = 110
+    precedence  = 3010
     description = "TLS inspection bypass for applications that cannot tolerate it"
 
     match = {
@@ -475,9 +546,14 @@ gateway_policies = {
     }
   }
 
-  # EDIT the tenant, then set enabled = true. Shipped off because a wrong tenant
-  # here is not a misconfiguration that goes unnoticed - it is every Microsoft
-  # sign-in on the estate refused.
+  # DO NOT ENABLE YET. Neither the layer nor the lz-gateway module has an
+  # add_headers setting, and Terraform drops the unknown attribute without an
+  # error, so enabling this creates a plain allow that sends no headers. Kept
+  # as the intended shape until the module supports it.
+  #
+  # Once it does: EDIT the tenant, then set enabled = true. Shipped off because a
+  # wrong tenant here is not a misconfiguration that goes unnoticed - it is every
+  # Microsoft sign-in on the estate refused.
   #
   # Microsoft reads these headers to decide which tenants a sign-in may use, so
   # Gateway adding them is what stops a corporate device signing into a personal
@@ -492,7 +568,7 @@ gateway_policies = {
     name        = "Restrict Microsoft 365 to corporate tenants"
     type        = "http"
     action      = "allow"
-    precedence  = 120
+    precedence  = 3020
     description = "Tenant restriction headers injected into Microsoft sign-in, so a corporate device cannot sign into a personal or third-party tenant"
     enabled     = false
 
@@ -512,19 +588,22 @@ gateway_policies = {
     }
   }
 
-  # EDIT the domain, then set enabled = true. Same warning as above: the wrong
-  # value locks the estate out of Google rather than failing quietly.
+  # DO NOT ENABLE YET, for the same reason as above: the headers are dropped, so
+  # this would be a bare allow on google.com that restricts nothing.
+  #
+  # Once supported: EDIT the domain, then set enabled = true. The wrong value
+  # locks the estate out of Google rather than failing quietly.
   #
   # Google applies the restriction across its properties rather than only at the
   # sign-in page, which is why this matches the domain and every subdomain of it.
   # That breadth is also why it is worth being deliberate: an allow on
   # google.com means no HTTP policy below this one applies to Google at all,
-  # including the download and upload blocks at 210 and 220.
+  # including the download and upload blocks at 3110 to 3130.
   restrict_google_workspace_tenants = {
     name        = "Restrict Google Workspace to corporate domains"
     type        = "http"
     action      = "allow"
-    precedence  = 130
+    precedence  = 3030
     description = "X-GoogApps-Allowed-Domains injected into Google traffic, so a corporate device cannot sign into a personal Google account"
     enabled     = false
 
@@ -542,13 +621,13 @@ gateway_policies = {
   # EDIT: the mirrors this estate actually installs software from. Sits above the
   # download block so that a sanctioned source is still usable - and note that
   # this exempts those domains from everything below it, not only from the
-  # download block. The baseline quarantine rule at HTTP precedence 40 still
+  # download block. The baseline quarantine rule at HTTP precedence 60 still
   # applies, so an executable from these domains is still detonated first.
   allow_sanctioned_software_sources = {
     name        = "Allow downloads from sanctioned software sources"
     type        = "http"
     action      = "allow"
-    precedence  = 200
+    precedence  = 3100
     description = "The download mirrors and vendor sites the organisation installs software from, exempted from the executable block below"
 
     match = {
@@ -566,7 +645,7 @@ gateway_policies = {
     name        = "Block high-risk file downloads"
     type        = "http"
     action      = "block"
-    precedence  = 210
+    precedence  = 3110
     description = "Installers and scripting payloads downloaded from anywhere that is not a sanctioned source"
 
     match = {
@@ -589,7 +668,7 @@ gateway_policies = {
     name        = "Block uploads to unsanctioned generative AI"
     type        = "http"
     action      = "block"
-    precedence  = 220
+    precedence  = 3120
     description = "Document and source uploads into generative AI tools the organisation has not assessed"
 
     match = {
@@ -606,7 +685,7 @@ gateway_policies = {
     name        = "Block uploads to unmanaged storage"
     type        = "http"
     action      = "block"
-    precedence  = 230
+    precedence  = 3130
     description = "Files leaving for storage the organisation does not control"
 
     # Destination terms are OR'd; the file-type constraint is AND'd against them.
@@ -630,7 +709,7 @@ gateway_policies = {
     name        = "Isolate low-reputation sites"
     type        = "http"
     action      = "isolate"
-    precedence  = 300
+    precedence  = 3200
     description = "New, newly seen and parked domains rendered in Cloudflare's browser rather than on the endpoint"
 
     match = {
@@ -642,37 +721,13 @@ gateway_policies = {
     name        = "Isolate contractor browsing"
     type        = "http"
     action      = "isolate"
-    precedence  = 310
+    precedence  = 3210
     description = "Contractors browse through Browser Isolation, so nothing executes on their device"
 
     # No traffic selector at all: this policy is scoped by who the user is rather
     # than by where they are going.
     identity = {
       user_group_names = ["Contractors"]
-    }
-  }
-
-  # Acceptable use rather than security, and off by default because it is the one
-  # rule here that people will notice. Out of hours, and only on weekdays.
-  block_streaming_during_work_hours = {
-    name        = "Block streaming during work hours"
-    type        = "http"
-    action      = "block"
-    precedence  = 400
-    description = "Bandwidth management rather than security"
-    enabled     = false
-
-    match = {
-      domains = ["example.com"]
-    }
-
-    schedule = {
-      time_zone = "Europe/London"
-      mon       = "09:00-12:30,13:30-17:30"
-      tue       = "09:00-12:30,13:30-17:30"
-      wed       = "09:00-12:30,13:30-17:30"
-      thu       = "09:00-12:30,13:30-17:30"
-      fri       = "09:00-12:30,13:30-17:30"
     }
   }
 }

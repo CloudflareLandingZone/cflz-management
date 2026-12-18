@@ -12,6 +12,8 @@
 # Adding a rule here: give it a stable name (the name is the operator-facing API
 # and appears in the Cloudflare dashboard), and if it depends on a variable being
 # populated, add the guard to `local.waf_baseline_requirements` at the bottom.
+# A rule reading cf.bot_management.* is gated on bot_management_enabled without
+# being listed anywhere.
 
 locals {
   # Cloudflare set literal for IPs and CIDRs: e.g. {203.0.113.0/24 198.51.100.7}
@@ -66,8 +68,12 @@ locals {
     }
 
     challenge_undisclosed_bots = {
+      # Bot score 1-29 is Cloudflare's "automated" and "likely automated"; 0
+      # means not scored, so it is excluded rather than treated as a bot. This
+      # replaced cf.threat_score, which Cloudflare now always sets to 0, so the
+      # old rule never matched. No field on lower plans scores unverified bots.
       name        = "Baseline - challenge unverified automated traffic"
-      expression  = "cf.client.bot eq false and cf.threat_score gt 14 and not ip.src in ${local.waf_trusted_ip_set}"
+      expression  = "cf.bot_management.score ge 1 and cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource and not ip.src in ${local.waf_trusted_ip_set}"
       action      = "managed_challenge"
       description = "Baseline - challenge unverified automated traffic"
       enabled     = true
@@ -111,7 +117,35 @@ locals {
   # policies alone.
   waf_baseline_min_tier = {
     block_attack_score = "business"
+    # cf.bot_management.* also needs the Bot Management add-on, which the tier
+    # cannot show: gated by bot_management_enabled below as well.
+    challenge_undisclosed_bots = "enterprise"
   }
+
+  # Bot Management is an add-on bought per Enterprise zone, so zone_tier cannot
+  # tell whether a zone has it, and Cloudflare rejects the whole ruleset at apply
+  # on one without it. Any rule reading these fields therefore needs the policy
+  # to opt in with bot_management_enabled. Derived from the expressions rather
+  # than listed by hand, so a new catalogue rule using the fields is gated too.
+  waf_bot_management_field = "cf.bot_management."
+
+  waf_baseline_needs_bot_management = toset(concat(
+    [
+      for name, rule in local.waf_baseline_custom_rules : name
+      if strcontains(rule.expression, local.waf_bot_management_field)
+    ],
+    [
+      for name, rule in local.waf_baseline_rate_limits : name
+      if anytrue([
+        for expr in [rule.expression, rule.counting_expression] :
+        strcontains(expr, local.waf_bot_management_field) if expr != null
+      ])
+    ],
+    [
+      for name, exception in local.waf_baseline_managed_exceptions : name
+      if strcontains(exception.expression, local.waf_bot_management_field)
+    ],
+  ))
 
   # Baseline rate limits (http_ratelimit)
   waf_baseline_rate_limits = {

@@ -48,6 +48,11 @@ waf_policies = {
       training = "block"             # crawling to train or fine-tune a model
     }
 
+    # Only on an Enterprise zone with the Bot Management add-on confirmed. Any
+    # rule reading cf.bot_management.*, such as the challenge_undisclosed_bots
+    # baseline, fails the plan without it. This zone is business, so left off.
+    # bot_management_enabled = true
+
     baseline_custom_rules = [
       "block_admin_from_untrusted",
       "block_known_exploit_paths",

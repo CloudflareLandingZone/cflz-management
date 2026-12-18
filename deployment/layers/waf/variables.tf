@@ -118,6 +118,13 @@ variable "waf_policies" {
                                   Matches VERIFIED bots only. An AI crawler that hides what
                                   it is has no category and is unaffected - use
                                   ai_bots_protection in the zones layer for that.
+    - `bot_management_enabled`  - (Optional) Set true only once the zone's Bot Management
+                                  add-on is confirmed. Defaults to false. Every rule in the
+                                  policy that reads a cf.bot_management.* field, from the
+                                  catalogue (currently `challenge_undisclosed_bots`) or the
+                                  tenant's own, fails the plan without it: the zone tier
+                                  cannot show the add-on, and Cloudflare rejects the whole
+                                  ruleset at apply on a zone that lacks it.
     - `baseline_custom_rules`   - (Optional) Names of baseline rules from the platform
                                   catalogue in locals.waf.tf.
     - `baseline_rate_limits`    - (Optional) Names of baseline rate limits from the same catalogue.
@@ -173,6 +180,7 @@ variable "waf_policies" {
   EOT
   type = map(object({
     zone_key                  = string
+    bot_management_enabled    = optional(bool, false)
     baseline_custom_rules     = optional(list(string), [])
     baseline_rate_limits      = optional(list(string), [])
     baseline_managed_rulesets = optional(list(string), [])
@@ -621,6 +629,11 @@ variable "account_waf" {
                              zone must have zone_tier "enterprise": Cloudflare
                              only runs account-level WAF rules on Enterprise
                              zones, so any other zone would be silently skipped.
+    - `bot_management_enabled` - (Optional) Set true only once every zone in
+                             scope has the Bot Management add-on. Defaults to
+                             false. Same gate as waf_policies[*].bot_management_enabled,
+                             for the account-level custom rules and managed
+                             exceptions.
     - `custom_rules`       - (Optional) Tenant custom rules, appended after the
                              baseline. Same shape as waf_policies[*].custom_block_rules
                              without skip.products.
@@ -634,6 +647,7 @@ variable "account_waf" {
   EOT
   type = object({
     zone_keys               = optional(list(string), [])
+    bot_management_enabled  = optional(bool, false)
     custom_ruleset_name     = optional(string)
     custom_entrypoint_name  = optional(string)
     managed_entrypoint_name = optional(string)

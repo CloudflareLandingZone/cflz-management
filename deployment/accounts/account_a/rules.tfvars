@@ -1,9 +1,9 @@
-# Account: Your-Org - cache, transform, origin, redirect and config rules. Consumed by the rules layer only.
+# Account: account_a - cache, transform, origin, redirect and config rules. Consumed by the rules layer only.
 #
 #   terraform -chdir=layers/rules plan \
-#     -var-file=../../accounts/your-org/account.tfvars \
-#     -var-file=../../accounts/your-org/zones.tfvars \
-#     -var-file=../../accounts/your-org/rules.tfvars
+#     -var-file=../../accounts/account_a/account.tfvars \
+#     -var-file=../../accounts/account_a/zones.tfvars \
+#     -var-file=../../accounts/account_a/rules.tfvars
 rule_policies = {
   primary = {
     zone_key = "primary"
@@ -25,15 +25,17 @@ rule_policies = {
       },
       {
         # Signed, single-use URLs. Caching one serves another visitor a file they
+        # were never given a token for. Placed after the broad rule above because
+        # the last matching cache rule wins.
         name       = "Bypass cache for tokenised downloads"
         expression = "http.request.uri.path contains \"/download\" and http.request.uri.query contains \"token=\""
-        cache      = true
+        cache      = false
       },
       {
-        # Bypass Cache for Debug Paths
+        # Debug responses reflect the origin's live state, so a cached copy misleads.
         name       = "Bypass cache for origin debug paths"
         expression = "http.request.uri.path contains \"origin\""
-        cache      = true
+        cache      = false
       },
     ]
 

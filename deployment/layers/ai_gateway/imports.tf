@@ -16,10 +16,14 @@
 #     "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai-gateway/gateways/<gateway_id>/routes" \
 #     | jq -r '(.data.routes // .result.routes // [])[] | [.id, .name] | @tsv'
 #
-# If that returns gateways matching ai_gateway.tfvars, uncomment the blocks
-# below. The gateway import id is "<account_id>/<gateway_id>" and the route one
-# is "<account_id>/<gateway_id>/<route_id>" - the route's generated ID, not its
-# name. `import` blocks are resolved at plan time, so the saved plan the
+# For each gateway that matches one in ai_gateway.tfvars, add its logical key
+# to ai_gateway_import_keys; for each route to adopt, add an entry to
+# ai_gateway_route_import_ids. Both go in that account's ai_gateway.tfvars,
+# never in this file: every account runs this same code, so an ID written here
+# would be imported in every account. The gateway import id is
+# "<account_id>/<gateway_id>" and the route one is
+# "<account_id>/<gateway_id>/<route_id>" - the route's generated ID, not its
+# name. An entry is a no-op once the resource is in state. `import` blocks are resolved at plan time, so the saved plan the
 # pipeline applies already carries the import - no `terraform import` CLI run
 # and no local init.
 #
@@ -52,25 +56,24 @@
 # "default" means importing it. Destroying it is undone by the next such
 # request, which recreates it with those settings, not these.
 #
-# import {
-#   for_each = {
-#     # <logical key in ai_gateways> = "<existing gateway id>"
-#     # support_assistant = "support-assistant"
-#   }
+# The gateway's existing ID is its declared gateway_id, so only the key is
+# listed: a different ID would import one gateway and then replace it.
 #
-#   to = module.ai_gateway[each.key].cloudflare_ai_gateway.this
-#   id = "${var.cloudflare_account_id}/${each.value}"
-# }
-#
-# The route block takes objects rather than a "<key>/<route>" string to split,
-# because an import's `to` address may not call a function.
-#
-# import {
-#   for_each = {
-#     # <any unique label> = { gateway = "<logical key in ai_gateways>", route = "<route name>", id = "<existing route id>" }
-#     # support_default = { gateway = "support_assistant", route = "support-default", id = "0123abcd" }
-#   }
-#
-#   to = module.ai_gateway[each.value.gateway].cloudflare_ai_gateway_dynamic_routing.this[each.value.route]
-#   id = "${var.cloudflare_account_id}/${local.gateways[each.value.gateway].gateway_id}/${each.value.id}"
-# }
+# Every import below loops only over these opt-in variables, so CI still plans
+# this layer offline for accounts that leave them unset. Keep the list exact.
+# ci-offline-plan: opt-in-imports ai_gateway_import_keys ai_gateway_route_import_ids
+import {
+  for_each = var.ai_gateway_import_keys
+
+  to = module.ai_gateway[each.key].cloudflare_ai_gateway.this
+  id = "${var.cloudflare_account_id}/${local.gateways[each.key].gateway_id}"
+}
+
+# Routes take objects rather than a "<key>/<route>" string to split, because an
+# import's `to` address may not call a function.
+import {
+  for_each = var.ai_gateway_route_import_ids
+
+  to = module.ai_gateway[each.value.gateway].cloudflare_ai_gateway_dynamic_routing.this[each.value.route]
+  id = "${var.cloudflare_account_id}/${local.gateways[each.value.gateway].gateway_id}/${each.value.id}"
+}

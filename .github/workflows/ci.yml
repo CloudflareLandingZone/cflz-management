@@ -145,14 +145,37 @@ jobs:
           # not listed, so a new layer classifies itself. An uncommented import
           # block reads too: it fetches the object it adopts during the plan, so
           # a dummy token fails it (devices adopts the default device profile).
+          # Exception: an imports.tf whose every block loops only over per-account
+          # opt-in variables reads nothing while those are empty. It names them on
+          # a "# ci-offline-plan: opt-in-imports <var> ..." line, and the layer
+          # stays offline-plannable for every account that leaves them unset.
+          in_list() { local n="$1"; shift; local i; for i in "$@"; do [[ "$i" == "$n" ]] && return 0; done; return 1; }
+
           offline_layers=()
+          declare -A OPTIN_VARS=()
+          optin_re='^#[[:space:]]*ci-offline-plan:[[:space:]]*opt-in-imports[[:space:]]+'
           for layer_dir in deployment/layers/*/; do
             layer="$(basename "$layer_dir")"
             if grep -rhqE '^[[:space:]]*data[[:space:]]+"cloudflare_' "$layer_dir"*.tf; then
               continue
             fi
             if grep -rhqE '^[[:space:]]*import[[:space:]]*\{' "$layer_dir"*.tf; then
-              continue
+              # The marker only vouches for imports.tf; an import anywhere else
+              # still makes the layer online-only.
+              if grep -lE '^[[:space:]]*import[[:space:]]*\{' "$layer_dir"*.tf | grep -qv '/imports\.tf$' \
+                 || ! grep -qE "$optin_re" "$layer_dir"imports.tf; then
+                continue
+              fi
+              OPTIN_VARS[$layer]="$(grep -hE "$optin_re" "$layer_dir"imports.tf | sed -E "s/$optin_re//")"
+              # Hold the marker to its word: an import looping over anything
+              # else could read during an offline plan and fail it obscurely.
+              while read -r fe; do
+                fe_var="$(sed -nE 's/^[[:space:]]*for_each[[:space:]]*=[[:space:]]*var\.([A-Za-z0-9_]+)[[:space:]]*$/\1/p' <<<"$fe")"
+                if [[ -z "$fe_var" ]] || ! in_list "$fe_var" ${OPTIN_VARS[$layer]}; then
+                  echo "::error file=${layer_dir}imports.tf::'$fe' is not one of the opt-in variables its ci-offline-plan marker lists"
+                  exit 1
+                fi
+              done < <(grep -hE '^[[:space:]]*for_each[[:space:]]*=' "$layer_dir"imports.tf)
             fi
             offline_layers+=("$layer")
           done
@@ -174,8 +197,6 @@ jobs:
           # the plan pipeline's.
           matrix="$(GITHUB_STEP_SUMMARY=/dev/null bash .github/scripts/tf-matrix.sh 2>/dev/null \
             | sed -n 's/^matrix=//p')"
-
-          in_list() { local n="$1"; shift; local i; for i in "$@"; do [[ "$i" == "$n" ]] && return 0; done; return 1; }
 
           planned=0
           declare -A INITED=()
@@ -203,6 +224,22 @@ jobs:
             if [[ ${#VARFILES[@]} -eq 0 ]]; then
               echo "::error::no var files map deployment/accounts/$account to deployment/layers/$layer"
               exit 1
+            fi
+
+            # An account that sets one of the layer's opt-in import variables
+            # makes that import read at plan time, so this pair is live-only.
+            optin_set=""
+            for var in ${OPTIN_VARS[$layer]:-}; do
+              for vf in "${VARFILES[@]}"; do
+                if grep -qE "^[[:space:]]*${var}[[:space:]]*=" "deployment/layers/$layer/${vf#-var-file=}"; then
+                  optin_set="$var"
+                  break 2
+                fi
+              done
+            done
+            if [[ -n "$optin_set" ]]; then
+              printf 'skip %-16s %-24s %s\n' "$layer" "$account" "sets $optin_set (import reads the API)"
+              continue
             fi
 
             # The output is captured rather than streamed. A plan over a few
@@ -283,6 +320,29 @@ jobs:
             echo "Either a layer should declare them, or the file should be deleted." >&2
             exit 1
           fi
+
+      - name: Each layer gets each variable from one var file
+        run: |
+          set -euo pipefail
+          # tf-varfiles.sh refuses a pair where two account files assign the
+          # same variable, or one file mixes two layers' variables. The plan
+          # pipeline only finds out for the pairs it runs; this checks every
+          # pair on every change. The step above reads the script through a
+          # process substitution, which hides its exit code, so it cannot.
+          # The layer's defaults.auto.tfvars is not compared: an account file
+          # overriding a platform default is intended.
+          fail=0
+          for layer_dir in deployment/layers/*/; do
+            for account_dir in deployment/accounts/*/; do
+              if ! bash .github/scripts/tf-varfiles.sh "${layer_dir%/}" "${account_dir%/}" >/dev/null 2>varfiles.err; then
+                echo "::error::$(basename "$account_dir") / $(basename "$layer_dir"): $(head -n1 varfiles.err)"
+                cat varfiles.err >&2
+                fail=1
+              fi
+            done
+          done
+          rm -f varfiles.err
+          exit $fail
 
       - name: Backend blocks stay commented out
         run: |

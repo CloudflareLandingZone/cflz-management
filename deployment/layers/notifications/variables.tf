@@ -182,6 +182,55 @@ variable "notification_policies" {
   }
 }
 
+variable "notification_webhook_import_ids" {
+  description = <<-EOT
+    Webhook destinations that already exist at Cloudflare, to adopt into state
+    rather than create: a key from notification_webhooks => that webhook's
+    existing ID. See imports.tf.
+
+    Set per account, in notifications.tfvars: this layer's code is shared by
+    every account, so an adoption written into imports.tf itself would be
+    attempted in all of them. An entry is a no-op once the webhook is in state,
+    and can be removed after the apply that adopts it.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for key in keys(var.notification_webhook_import_ids) : contains(keys(var.notification_webhooks), key)])
+    error_message = "Every notification_webhook_import_ids key must match an entry in notification_webhooks."
+  }
+
+  validation {
+    condition     = alltrue([for id in values(var.notification_webhook_import_ids) : trimspace(id) != ""])
+    error_message = "notification_webhook_import_ids values must be existing webhook IDs, from GET /accounts/<account_id>/alerting/v3/destinations/webhooks."
+  }
+}
+
+variable "notification_policy_import_ids" {
+  description = <<-EOT
+    Notification policies that already exist at Cloudflare, to adopt into state
+    rather than create: a key from notification_policies => that policy's
+    existing ID. See imports.tf.
+
+    Set per account, in notifications.tfvars, for the same reason as
+    notification_webhook_import_ids. An entry is a no-op once the policy is in
+    state, and can be removed after the apply that adopts it.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for key in keys(var.notification_policy_import_ids) : contains(keys(var.notification_policies), key)])
+    error_message = "Every notification_policy_import_ids key must match an entry in notification_policies."
+  }
+
+  validation {
+    condition     = alltrue([for id in values(var.notification_policy_import_ids) : trimspace(id) != ""])
+    error_message = "notification_policy_import_ids values must be existing policy IDs, from GET /accounts/<account_id>/alerting/v3/policies."
+  }
+}
+
 variable "default_policy_enabled" {
   type        = bool
   description = "Whether a policy that does not state `enabled` is switched on. Set in defaults.auto.tfvars."
