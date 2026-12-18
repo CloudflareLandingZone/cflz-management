@@ -399,21 +399,38 @@ locals {
 
   # Cloudflare rejects a route or a custom domain outside its zone, but only after
   # the Worker exists, leaving a half-applied layer behind.
-  route_hosts_outside_zone = flatten([
+  # A bare suffix match would let "app.notexample.com" pass for "example.com",
+  # so a host must be the apex or end in ".<apex>". A route's leading "*" is
+  # Cloudflare's prefix wildcard: "*example.com" covers the apex and every
+  # subdomain, "*.example.com" only subdomains. Dropping it leaves "example.com"
+  # or ".example.com", both of which pass, while "*notexample.com" still fails.
+  route_zone_checks = flatten([
     for key, script in var.worker_scripts : [
-      for route in script.routes :
-      "worker_scripts.${key}: route \"${route.pattern}\" is not within \"${var.zones[route.zone_key].domain_name}\""
+      for route in script.routes : {
+        key     = key
+        pattern = route.pattern
+        host    = trimprefix(lower(trimspace(split("/", route.pattern)[0])), "*")
+        domain  = lower(trimspace(var.zones[route.zone_key].domain_name))
+      }
       if contains(keys(var.zones), route.zone_key)
-      && !endswith(lower(split("/", route.pattern)[0]), lower(var.zones[route.zone_key].domain_name))
     ]
   ])
+
+  route_hosts_outside_zone = [
+    for check in local.route_zone_checks :
+    "worker_scripts.${check.key}: route \"${check.pattern}\" is not within \"${check.domain}\""
+    if !(check.host == check.domain || endswith(check.host, ".${check.domain}"))
+  ]
 
   hostnames_outside_zone = flatten([
     for key, script in var.worker_scripts : [
       for domain in script.custom_domains :
       "worker_scripts.${key}: \"${domain.hostname}\" is not within \"${var.zones[domain.zone_key].domain_name}\""
       if contains(keys(var.zones), domain.zone_key)
-      && !endswith(lower(domain.hostname), lower(var.zones[domain.zone_key].domain_name))
+      && !(
+        lower(trimspace(domain.hostname)) == lower(trimspace(var.zones[domain.zone_key].domain_name))
+        || endswith(lower(trimspace(domain.hostname)), ".${lower(trimspace(var.zones[domain.zone_key].domain_name))}")
+      )
     ]
   ])
 

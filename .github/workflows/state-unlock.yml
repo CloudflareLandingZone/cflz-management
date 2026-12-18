@@ -154,8 +154,8 @@ jobs:
           fi
           echo "outcome=present" >>"$GITHUB_OUTPUT"
 
-      # Module sources point at the private modules repository, which
-      # GITHUB_TOKEN cannot read. `terraform init` needs it even here.
+      # Only does anything for private module forks, which GITHUB_TOKEN cannot
+      # read; with Registry sources it skips itself. `terraform init` needs it even here.
       - uses: ./.github/actions/modules-auth
         if: steps.read_lock.outputs.outcome != 'absent' && inputs.dry_run != true
         with:

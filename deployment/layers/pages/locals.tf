@@ -46,6 +46,35 @@ locals {
     }
   }
 
+  # Import targets for imports.tf. Hostnames are normalised the way
+  # local.projects passes them to the module, which keys its resources by them.
+  domain_imports = {
+    for pair in flatten([
+      for key, hostnames in var.pages_domain_import_hostnames : [
+        for hostname in hostnames : { project = key, hostname = lower(trimspace(hostname)) }
+      ]
+    ]) : "${pair.project}/${pair.hostname}" => pair
+  }
+
+  # A record whose zone_key does not resolve has no zone to look up; it is held
+  # back here and the dangling key is reported by preflight.
+  dns_record_imports = {
+    for pair in flatten([
+      for key, records in var.pages_dns_record_import_ids : [
+        for hostname, record_id in records : {
+          project   = key
+          hostname  = lower(trimspace(hostname))
+          record_id = trimspace(record_id)
+          zone_key = try([
+            for domain in var.pages_projects[key].custom_domains : domain.zone_key
+            if lower(trimspace(domain.hostname)) == lower(trimspace(hostname))
+          ][0], null)
+        }
+      ]
+    ]) : "${pair.project}/${pair.hostname}" => pair
+    if pair.zone_key == null ? false : contains(keys(local.referenced_zones), pair.zone_key)
+  }
+
   # Derived assertions, consumed by preflight.tf.
 
   dangling_zone_keys = sort(distinct(flatten([

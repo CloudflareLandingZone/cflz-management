@@ -145,7 +145,7 @@ Lowest precedence first:
 
 Terraform `-var-file` arguments do not merge maps across files: if two files define the same variable, the last file wins wholesale. Account configuration is therefore partitioned by variable rather than by zone: `zones.tfvars` owns the zone inventory, `zone_config.tfvars` owns zone settings, `dns.tfvars` owns DNS records, and `waf.tfvars` owns firewall rules. No two files define the same top-level variable.
 
-The helper script `.github/scripts/tf-varfiles.sh` verifies variable declarations dynamically, ensuring that only the relevant `.tfvars` files are passed to each layer.
+The helper script `.github/scripts/tf-varfiles.sh` verifies variable declarations dynamically, ensuring that only the relevant `.tfvars` files are passed to each layer. It also enforces the rule above: if two account files passed to the same layer assign the same variable, it fails, and so do the plan and the `config guards` job in `ci.yml`, which checks every account and layer pair. A layer's `defaults.auto.tfvars` is not part of that check, because an account file overriding a platform default is intended.
 
 ## What is committed
 
@@ -247,7 +247,7 @@ Keys are scoped locally to each account tree: `primary` in `account_a` is comple
 - `device_posture`: a firewall check that passes a disabled firewall, a binary check with no signing thumbprint, a posture result that expires in less than twice its polling period, or a service provider integration missing a setting or its credential.
 - `devices`: a split tunnel exclusion broader than a /8 of routable space, an include-mode split tunnel with nothing in it, an entry that is neither or both of an address and a host, a client mode outside `allowed_device_service_modes`, a custom profile that matches every device, two custom profiles sharing a precedence, or device settings with a switch left unstated.
 - `gateway`: a category, application or application type name that does not resolve; a custom policy in the reserved precedence band; two policies sharing a precedence; an HTTP rule while TLS decryption is off or unmanaged; a list, DLP profile or DNS location key that is not defined; a list whose type does not suit its selector; a DLP pattern that matches the empty string; a DNS location endpoint open to any source.
-- `waf` and `rules`: two policies for the same zone; an unknown baseline name or a baseline missing its input; managed rulesets or bot traffic below the zone tier they need; a cache rule that could cache a personalised response.
+- `waf` and `rules`: two policies for the same zone; an unknown baseline name or a baseline missing its input; managed rulesets or bot traffic below the zone tier they need; a `cf.bot_management.*` rule without `bot_management_enabled`; a cache rule that could cache a personalised response.
 - `load_balancing`, `pages`, `r2`, `tunnels`, `workers`: a hostname outside the zone its `zone_key` names.
 - `r2`: public `.r2.dev` access, wildcard CORS, or a bucket-wide deleting lifecycle rule.
 - `workers`: a queue that dead letters into itself; a queue with no consumer, or a consumer with no dead letter queue; a D1 binding to a database the `d1` layer has not created; a `secret_text` binding; a Worker with no compatibility date or with observability off.
@@ -387,12 +387,14 @@ The baseline catalogue is defined in `layers/waf/locals.waf.tf` and parameterise
 | `geoblock_countries` | `block` | `waf_blocked_countries` |
 | `block_listed_ips` | `block` | `waf_ip_blocklist_name` - the `name` of a list the `lists` layer creates |
 | `block_known_exploit_paths` | `block` | None |
-| `challenge_undisclosed_bots` | `managed_challenge` | `waf_trusted_ip_ranges` |
+| `challenge_undisclosed_bots` | `managed_challenge` | `waf_trusted_ip_ranges`, an `enterprise` zone, and `bot_management_enabled = true` on the policy: challenges bot score 1-29 that is not a verified bot. Without either, the plan fails. |
 | `log_trusted_admin_access` | `log` | `waf_trusted_ip_ranges` |
 | `block_disallowed_methods` | `block` | None. Blocks `TRACE`, `TRACK` and `DEBUG`. |
 | `block_attack_score` | `block` | A `business` zone or above: blocks WAF attack score class `attack` (score 1-20). Below that tier the plan fails. |
 
 `waf_admin_paths` defaults to eight paths, `/user/login`, `/user/password` and `/user/register` among them, so `block_admin_from_untrusted` blocks those login pages for every address outside `waf_trusted_ip_ranges`. Trim the list where that is wrong for a site.
+
+**Bot Management.** Bot Management is an add-on to an Enterprise plan, so `zone_tier` cannot show whether a zone has it, and Cloudflare rejects the whole ruleset at apply on a zone without it. A policy therefore opts in with `bot_management_enabled = true` (default `false`) once the add-on is confirmed. Any rule in a policy without it that reads a `cf.bot_management.*` field fails the plan: a baseline (today only `challenge_undisclosed_bots`), or a tenant `custom_block_rules`, `rate_limiting_rules` or `managed_exceptions` entry. Account-level rules use `account_waf.bot_management_enabled` instead.
 
 ### Rate limits
 
@@ -407,7 +409,7 @@ All four count over a 60-second window, per client IP per data centre.
 
 ### Managed rulesets and bot traffic
 
-`baseline_managed_rulesets` selects `cloudflare_managed` and `owasp_core` into the `http_request_firewall_managed` phase. A zone below `managed_rules_min_tier` - `enterprise` in the platform defaults - fails the plan. Cloudflare deploys a managed entry point on every paid zone when it is created, and the `import` block in `layers/waf/imports.tf` adopts it automatically.
+`baseline_managed_rulesets` selects `cloudflare_managed` and `owasp_core` into the `http_request_firewall_managed` phase. A zone below `managed_rules_min_tier` - `pro` in the platform defaults, Cloudflare's published floor for both rulesets - fails the plan. Cloudflare deploys a managed entry point on every paid zone when it is created, and the `import` block in `layers/waf/imports.tf` adopts it automatically.
 
 `bot_traffic` sets an action - `allow`, `log`, `managed_challenge`, `js_challenge`, `challenge` or `block` - for verified bots in Cloudflare's `search`, `agent` and `training` categories, with per-category `category_overrides`. A bot that does not declare itself has no category and is unaffected. A zone below `bot_traffic_min_tier` (`pro`) fails the plan. Zone-wide Bot Fight Mode and bot management settings, `ai_bots_protection` included, belong to the `zones` layer.
 
@@ -447,7 +449,7 @@ The routes are application-specific, so `waf_html_submission_paths` has no platf
 
 **Rule Evaluation Order:** the custom ruleset runs `bot_traffic` rules first, then the baseline, then the tenant's `custom_block_rules`, so a tenant rule - a skip included - cannot undo a baseline block that has already matched. Two exceptions: a `bot_traffic` `allow` is written as a skip of the rest of the custom ruleset, so matching bots are exempt from the baseline custom rules; and a tenant skip using `skip.phases` can skip the rate limiting and managed phases, where the baseline rate limits and managed rulesets run. Managed exceptions sit in the managed phase itself, ahead of the managed rulesets.
 
-**Validation Guardrails:** A baseline rule selected without its input fails the plan: `waf_trusted_ip_ranges`, `waf_blocked_countries` or `waf_ip_blocklist_name`, per the table above. For example, enabling `block_admin_from_untrusted` with an empty `waf_trusted_ip_ranges` would generate a rule blocking all admin access globally, including internal operations. `waf_admin_paths` is not checked, so keep it non-empty: empty, the admin rules produce an expression Cloudflare rejects at apply.
+**Validation Guardrails:** A baseline rule selected without its input fails the plan: `waf_trusted_ip_ranges`, `waf_blocked_countries` or `waf_ip_blocklist_name`, per the table above. For example, enabling `block_admin_from_untrusted` with an empty `waf_trusted_ip_ranges` would generate a rule blocking all admin access globally, including internal operations. `waf_admin_paths` is not checked, so keep it non-empty: empty, the admin rules produce an expression Cloudflare rejects at apply. A rule reading `cf.bot_management.*` without `bot_management_enabled` fails the plan too, as above.
 
 ### Account-level WAF
 
@@ -465,7 +467,7 @@ account_waf = {
 }
 ```
 
-The rules come from the same catalogue as the zone policies. `account_waf_baseline_custom_rules` and `account_waf_baseline_managed_rulesets` hold the platform selection in `layers/waf/defaults.auto.tfvars`: `block_known_exploit_paths`, `block_disallowed_methods` and `block_attack_score`, and `cloudflare_managed` and `owasp_core` tuned by the same `waf_owasp_*` and `waf_managed_rules_action` settings. An account that sets either list replaces it. `account_waf` adds the scope and the tenant's own `custom_rules`, `managed_rulesets` and `managed_exceptions`.
+The rules come from the same catalogue as the zone policies. `account_waf_baseline_custom_rules` and `account_waf_baseline_managed_rulesets` hold the platform selection in `layers/waf/defaults.auto.tfvars`: `block_known_exploit_paths`, `block_disallowed_methods` and `block_attack_score`, and `cloudflare_managed` and `owasp_core` tuned by the same `waf_owasp_*` and `waf_managed_rules_action` settings. An account that sets either list replaces it. `account_waf` adds the scope, the tenant's own `custom_rules`, `managed_rulesets` and `managed_exceptions`, and `bot_management_enabled`, which account-level rules reading `cf.bot_management.*` need just as zone policies do.
 
 - **Enterprise zones only.** Cloudflare requires every account-level execute rule to end with `and cf.zone.plan eq "ENT"`, and the module always writes it. A zone in `account_waf.zone_keys` whose `zone_tier` is not `enterprise` fails the plan, because it would be listed as covered while getting nothing.
 - **Evaluation order.** The account entry point in a phase runs before the zone's. A zone's exceptions and skips do not reach account-level rules: turn an account-level managed rule off for some traffic with `account_waf.managed_exceptions`.
@@ -485,7 +487,7 @@ The rules come from the same catalogue as the zone policies. `account_waf_baseli
 | `waf_html_submission_methods` | `["POST"]` | Methods `html_submission` covers. Add `PUT` or `PATCH` for routes that take them. |
 | `waf_html_submission_skip_rule_ids` | `[]` | Cloudflare Managed rules `html_submission` skips. Append from Security Events. |
 | `default_zone_tier` | `"free"` | The plan assumed for a zone with no `zone_tier` in `zones.tfvars`, for the two tier gates below. |
-| `managed_rules_min_tier` | `"enterprise"` | Minimum zone plan for managed rulesets. |
+| `managed_rules_min_tier` | `"pro"` | Minimum zone plan for managed rulesets. |
 | `bot_traffic_min_tier` | `"pro"` | Minimum zone plan for `bot_traffic`. |
 | `waf_owasp_paranoia_level` | `1` | OWASP rules above this paranoia level are disabled. |
 | `waf_owasp_score_threshold` | `40` | OWASP anomaly score that triggers the action. |
@@ -814,7 +816,7 @@ The plan fails for an exclusion broader than a /8 of routable space (`0.0.0.0/0`
 
 ### Adopting what already exists
 
-The default profile exists on every account. `layers/devices/imports.tf` adopts it whenever `device_default_profile` is set (import id: the account ID), and because that import reads the profile during the plan, `devices` is not in CI's offline plan. Custom profiles made in the dashboard are not matched by name: applied alongside one, the layer creates a second profile. `imports.tf` carries the API query and a commented `import` block (`<account_id>/<policy_id>`).
+The default profile exists on every account. `layers/devices/imports.tf` adopts it whenever `device_default_profile` is set (import id: the account ID), and because that import reads the profile during the plan, `devices` is not in CI's offline plan. Custom profiles made in the dashboard are not matched by name: applied alongside one, the layer creates a second profile. To adopt one, map its `device_custom_profiles` key to the existing policy ID in `device_custom_profile_import_ids`, in that account's `devices.tfvars` (import id: `<account_id>/<policy_id>`). `imports.tf` carries the API query that lists the IDs.
 
 ### Governing defaults
 
@@ -1144,7 +1146,11 @@ A list selector compiles to Cloudflare's `in $<uuid>` form, one term per list, O
 `gateway_dns_locations` creates sites whose DNS is filtered without the Cloudflare One client. Every endpoint is off unless enabled. The IPv4 endpoint needs the site's public egress range in `networks` (or a dedicated address pair), because on the shared resolver addresses that is the only thing tying a query to the site. An IPv6, DoH or DoT endpoint with no source restriction - and, for DoH, no `require_token` - answers anybody who learns its address and lets them resolve through the account's policies, so it fails the plan unless the location sets `allow_unrestricted_endpoints = true`. At most one location may set `client_default`. The addresses to configure on the site are in the `dns_locations` output after apply.
 
 ### Account Settings & TLS Decryption
-`gateway_settings = null`, the platform default, leaves the account's Gateway settings unmanaged, and the dashboard stays authoritative. The settings object already exists on every Zero Trust account, so to manage it, import it first, at `module.gateway.cloudflare_zero_trust_gateway_settings.this["<account_id>"]` - without the import, the first apply writes it from this configuration alone and drops whatever the dashboard held.
+`gateway_settings = null`, the platform default, leaves the account's Gateway settings unmanaged, and the dashboard stays authoritative. The settings object already exists on every Zero Trust account, so whenever `gateway_settings` is set, `layers/gateway/imports.tf` adopts it at `module.gateway.cloudflare_zero_trust_gateway_settings.this["<account_id>"]` (import id: the account ID) rather than letting the first apply write it from this configuration alone. The import is a no-op once the object is in state. Read the first plan after it for fields it would clear. Setting `gateway_settings` back to `null` drops the object from state and leaves its last configuration at Cloudflare.
+
+With `gateway_settings` unmanaged or `tls_decrypt.enabled` false, any HTTP policy other than Do Not Inspect fails the plan, selected baseline HTTP policies included, unless `allow_uninspected_http_policies = true`. Gateway applies HTTP policies only to HTTPS it has decrypted, so without inspection such a rule sees plaintext HTTP alone while the dashboard shows it as active.
+
+Policies made in the dashboard are not matched by name: a policy with the same name here becomes a second copy, and a shared precedence fails the create with 409. To adopt one, map its `name` to its existing rule ID in `gateway_policy_import_ids` (import id `<account_id>/<rule_id>`). The query that lists them is in `imports.tf`. The inspection certificate, lists, DLP profiles and DNS locations are not imported. An account whose CA is already active names it with `gateway_settings.certificate.id`.
 
 The `gateway_settings` object configures account-wide Gateway posture:
 - `tls_decrypt.enabled`: Controls whether Gateway intercepts and decrypts outbound HTTPS connections.
@@ -1918,7 +1924,7 @@ That asymmetry is also why a replacement is an outage rather than a diff. Updati
 
 ### Adopting widgets that already exist
 
-If widgets are already in the account - and for Turnstile they usually are, because a widget is created in the dashboard the moment somebody protects a form - adopt them rather than letting this layer create duplicates. `layers/turnstile/imports.tf` carries the API query that lists them and a commented `import` block; the import id is `<account_id>/<sitekey>`. See that file before the first apply.
+If widgets are already in the account - and for Turnstile they usually are, because a widget is created in the dashboard the moment somebody protects a form - adopt them rather than letting this layer create duplicates. Map each widget's key to its existing sitekey in `turnstile_widget_import_ids`, in that account's `turnstile.tfvars`, and `layers/turnstile/imports.tf` imports it (import id: `<account_id>/<sitekey>`). That file carries the API query that lists them; see it before the first apply. The IDs never go in `imports.tf` itself: every account runs the same layer code.
 
 ### Secrets
 
@@ -2007,7 +2013,7 @@ Both kinds of variable reach the build as well as Functions. A framework that in
 
 ### Adopting projects that already exist
 
-A project name is unique per account, so applying against a project created in the dashboard fails rather than duplicating it. `layers/pages/imports.tf` carries the API query and commented `import` blocks for projects (`<account_id>/<project_name>`) and domains (`<account_id>/<project_name>/<hostname>`). A project with secret env vars cannot be imported; remove the secrets, import, then let this layer set them again. A CNAME that already exists for a custom domain has to be imported too, into `module.pages_project[<key>].cloudflare_dns_record.this["<hostname>"]` with id `<zone_id>/<record_id>`, or the apply tries to create a second record and the API refuses it.
+A project name is unique per account, so applying against a project created in the dashboard fails rather than duplicating it. To adopt one, list it in that account's `pages.tfvars`: the project key in `pages_project_import_keys`, its existing custom domains in `pages_domain_import_hostnames`, and the record ID of each CNAME that already exists for one in `pages_dns_record_import_ids`. `layers/pages/imports.tf` builds the import ids from what `pages.tfvars` declares (`<account_id>/<project_name>`, `<account_id>/<project_name>/<hostname>`, `<zone_id>/<record_id>`) and carries the API query that lists the projects. A project with secret env vars cannot be imported; remove the secrets, import, then let this layer set them again. Skip the CNAME and the apply tries to create a second record, which the API refuses.
 
 ### Governing defaults
 
@@ -2075,7 +2081,7 @@ The API changes a route's elements by creating a new version and deploying it, a
 
 ### Adopting gateways that already exist
 
-A gateway ID is unique per account, so applying against one created in the dashboard fails rather than duplicating it. `layers/ai_gateway/imports.tf` carries the API queries and commented `import` blocks for gateways (`<account_id>/<gateway_id>`) and routes (`<account_id>/<gateway_id>/<route_id>`). Read it first: spend limit rules must keep their existing IDs as their keys, a route must be imported only with its elements copied exactly, and a gateway switched to Unified Billing in the dashboard is switched back by the first apply that changes it. An adopted gateway that already uses BYOK must also set `secrets_store_id`, or the apply unlinks its store - that one is in the variable's description in the `ai_gateway` module, not in `imports.tf`. `default` is the gateway Cloudflare creates on its own, and on most accounts it has to be imported rather than declared.
+A gateway ID is unique per account, so applying against one created in the dashboard fails rather than duplicating it. To adopt them, list the gateway keys in `ai_gateway_import_keys` and the routes in `ai_gateway_route_import_ids`, in that account's `ai_gateway.tfvars`; `layers/ai_gateway/imports.tf` imports them (`<account_id>/<gateway_id>` and `<account_id>/<gateway_id>/<route_id>`) and carries the API queries. A gateway's import id is built from its declared `gateway_id`, so it cannot import one gateway and then replace it. Read that file first: spend limit rules must keep their existing IDs as their keys, a route must be imported only with its elements copied exactly, and a gateway switched to Unified Billing in the dashboard is switched back by the first apply that changes it. An adopted gateway that already uses BYOK must also set `secrets_store_id`, or the apply unlinks its store - that one is in the variable's description in the `ai_gateway` module, not in `imports.tf`. `default` is the gateway Cloudflare creates on its own, and on most accounts it has to be imported rather than declared.
 
 ### Governing defaults
 
@@ -2137,7 +2143,7 @@ PagerDuty is connected in the dashboard (Notifications > Destinations) through P
 
 ### Adopting policies that already exist
 
-Most accounts already have policies, created in the dashboard. Cloudflare allows two policies with the same name and alert type, so applying this layer against them does not fail: it creates a second copy, and every alert they cover arrives twice. `layers/notifications/imports.tf` carries the API queries and commented `import` blocks for policies and webhooks (both `<account_id>/<id>`). Read it before the first apply.
+Most accounts already have policies, created in the dashboard. Cloudflare allows two policies with the same name and alert type, so applying this layer against them does not fail: it creates a second copy, and every alert they cover arrives twice. To adopt them, map each key to its existing ID in `notification_policy_import_ids` and `notification_webhook_import_ids`, in that account's `notifications.tfvars`; `layers/notifications/imports.tf` imports them (both `<account_id>/<id>`) and carries the API queries. Read it before the first apply.
 
 ### Governing defaults
 

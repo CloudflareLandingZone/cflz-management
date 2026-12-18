@@ -272,7 +272,11 @@ permission group names, `zerotrust` reading the account's existing Zero Trust
 organization, and `gateway` resolving Cloudflare's category and application
 catalogues. `devices` holds no data source but reads all the same: its import
 block fetches the default device profile it adopts, so an uncommented `import`
-block excludes a layer too. Those are covered by `validate` in CI, and planned against the live
+block excludes a layer too. The exception is an `imports.tf` whose imports all loop
+over per-account opt-in variables (`ai_gateway`, `turnstile`): it names them on a
+`# ci-offline-plan: opt-in-imports <var> ...` line, CI checks every `for_each` there
+is one of them, and only an account that sets one is left out of the offline plan
+for that layer. Those are covered by `validate` in CI, and planned against the live
 account by `terraform-plan.yml` (dispatched by hand) and by `terraform-apply.yml`
 before its approval gate. Which layers qualify is derived, not listed, so a new
 layer is classified correctly without editing the workflow.

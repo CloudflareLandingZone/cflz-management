@@ -11,6 +11,12 @@
 #   -var-file=../../accounts/account_a/waf.tfvars
 #   -var-file=../../accounts/account_a/zones.tfvars
 #
+# Fails if two of the selected files assign the same variable. Terraform would
+# take the last -var-file on the command line and drop the other without a
+# word, so which value deploys would depend on file name order. The layer's
+# own defaults.auto.tfvars is not part of this: it is not passed here, and an
+# account file overriding a platform default is the point of having one.
+#
 
 set -euo pipefail
 
@@ -30,6 +36,10 @@ tfvars_assignments() {
 layer_declares_var() {
   grep -rhqE "^variable[[:space:]]+\"$2\"[[:space:]]*\{" "$LAYER_DIR"/*.tf 2>/dev/null
 }
+
+# variable => the selected file that assigns it, to catch a second assignment.
+declare -A OWNER=()
+clashes=()
 
 shopt -s nullglob
 for varfile in "$ACCOUNT_DIR"/*.tfvars; do
@@ -53,6 +63,13 @@ for varfile in "$ACCOUNT_DIR"/*.tfvars; do
   done
 
   if [[ $undeclared -eq 0 ]]; then
+    for v in "${assigned[@]}"; do
+      if [[ -n "${OWNER[$v]:-}" ]]; then
+        clashes+=("$v is assigned in both ${OWNER[$v]} and $varfile")
+      else
+        OWNER[$v]="$varfile"
+      fi
+    done
     echo "-var-file=$(realpath --relative-to="$LAYER_DIR" "$varfile")"
   elif [[ $declared -gt 0 ]]; then
     # Partially matching means one file assigns variables owned by two different layers.
@@ -62,3 +79,11 @@ for varfile in "$ACCOUNT_DIR"/*.tfvars; do
     exit 1
   fi
 done
+
+if [[ ${#clashes[@]} -gt 0 ]]; then
+  for c in "${clashes[@]}"; do
+    echo "ERROR: $c, both passed to $(basename "$LAYER_DIR")." >&2
+  done
+  echo "       Terraform keeps only the last one. Assign each variable in one file." >&2
+  exit 1
+fi

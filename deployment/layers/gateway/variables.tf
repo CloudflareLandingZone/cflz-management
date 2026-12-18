@@ -22,9 +22,13 @@ variable "gateway_policies" {
   description = <<-EOT
     Gateway policies for this account, keyed by a logical key.
 
-    The key is a handle and renaming it destroys and recreates the policy - which
-    for a block is a moment with the rule absent, and for an allow is a moment
-    with it present. The `name` is what the dashboard and the Gateway logs show.
+    The key is a handle for this layer's checks and error messages only. The
+    module addresses each policy by its `name` (lower-cased, surrounding
+    whitespace trimmed), so renaming the key changes nothing at Cloudflare,
+    while changing the `name` destroys and recreates the policy - which for a
+    block is a moment with the rule absent, and for an allow is a moment with it
+    present. Two names that differ only in case collide. The `name` is also what
+    the dashboard and the Gateway logs show.
 
     - `name`              - Display name in the Zero Trust dashboard.
     - `type`              - "dns", "network", "http", "resolver" or "egress". Five
@@ -57,13 +61,19 @@ variable "gateway_policies" {
                               egress   : egress
                             "off" is Do Not Inspect - the connection is passed through
                             undecrypted. It is how a Microsoft 365 bypass is written.
-    - `precedence`        - Evaluation order within this policy's type. Lower runs
-                            first and Gateway stops at the first allow or block it
-                            matches, so this is the whole of the rule ordering.
-                            Precedences below var.reserved_precedence_ceiling are
-                            reserved for the platform baseline and refused here.
-                            Leave gaps - steps of 100 - so a rule can be inserted
-                            later without renumbering the ones after it.
+    - `precedence`        - Evaluation order. Gateway walks each type separately,
+                            lower first, and stops at the first allow or block it
+                            matches. The number must still be unique across the
+                            whole account, every type and the baseline included:
+                            Cloudflare keeps all Gateway rules in one collection
+                            and rejects a reused number with a 409, and the
+                            module fails the plan on it. Give each type its own
+                            band (for example dns 1000s, network 2000s, http
+                            3000s). Precedences below
+                            var.reserved_precedence_ceiling are reserved for the
+                            platform baseline and refused here. Leave gaps so a
+                            rule can be inserted later without renumbering the
+                            ones after it.
     - `description`       - (Optional) Shown in the dashboard and the audit log.
     - `enabled`           - (Optional) Deploy the policy but leave it inactive.
     - `match_all_traffic` - (Optional) This policy deliberately names no selector and
@@ -896,7 +906,10 @@ variable "gateway_settings" {
   description = <<-EOT
     Account-level Gateway configuration - the switches above the policy set,
     rather than a rule. Cloudflare stores one of these per account, so this is a
-    singleton and the account already has one: see imports.tf.
+    singleton and the account already has one: whenever this is set, imports.tf
+    adopts it (import id: the account ID) rather than letting the first apply
+    write it from this object alone. Setting it back to null drops it from state
+    and leaves its last configuration at Cloudflare.
 
     null leaves the whole object unmanaged, and the Zero Trust dashboard stays
     authoritative for every field in it.
@@ -1051,8 +1064,10 @@ variable "allow_uninspected_http_policies" {
   type        = bool
   default     = false
   description = <<-EOT
-    Permit HTTP policies while gateway_settings.tls_decrypt.enabled is false, or
-    while gateway_settings is unmanaged.
+    Permit HTTP policies - account gateway_policies and selected baseline
+    policies alike, other than Do Not Inspect ("off") - while
+    gateway_settings.tls_decrypt.enabled is false, or while gateway_settings is
+    unmanaged.
 
     Off by default because that pairing is the quietest failure Gateway has: the
     rules are created, the dashboard lists them as active, and they are only ever
@@ -1065,4 +1080,25 @@ variable "allow_uninspected_http_policies" {
     on. The second case is a temporary state, and the pull request that turns
     inspection on is the one that puts this back to false.
   EOT
+}
+
+variable "gateway_policy_import_ids" {
+  type        = map(string)
+  default     = {}
+  description = <<-EOT
+    Policies that already exist in this account's dashboard, to adopt rather
+    than create a second copy of. Keyed by the policy's `name` as written in
+    gateway_policies or the baseline catalogue (case and surrounding whitespace
+    ignored, because that is how the module keys policies), mapped to the
+    EXISTING rule ID from /accounts/<account_id>/gateway/rules. See imports.tf.
+
+    An entry is a no-op once the policy is in state, and can be removed after
+    the apply that adopts it. A name that matches no defined policy fails the
+    plan.
+  EOT
+
+  validation {
+    condition     = alltrue([for id in values(var.gateway_policy_import_ids) : can(regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", id))])
+    error_message = "Each gateway_policy_import_ids value must be the existing Gateway rule's UUID, as returned by /accounts/<account_id>/gateway/rules."
+  }
 }

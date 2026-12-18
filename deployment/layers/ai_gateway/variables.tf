@@ -135,6 +135,60 @@ variable "ai_gateways" {
   }
 }
 
+variable "ai_gateway_import_keys" {
+  description = <<-EOT
+    Gateways that already exist at Cloudflare, to adopt into state rather than
+    create: keys from ai_gateways. The import uses that entry's gateway_id,
+    since a gateway's ID is its name. See imports.tf.
+
+    Set per account, in ai_gateway.tfvars: this layer's code is shared by every
+    account, so an adoption written into imports.tf itself would be attempted
+    in all of them. An entry is a no-op once the gateway is in state, and can
+    be removed after the apply that adopts it.
+  EOT
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for key in var.ai_gateway_import_keys : contains(keys(var.ai_gateways), key)])
+    error_message = "Every ai_gateway_import_keys entry must be a key in ai_gateways. That entry's settings are what the adopted gateway is then held to."
+  }
+}
+
+variable "ai_gateway_route_import_ids" {
+  description = <<-EOT
+    Dynamic routes that already exist at Cloudflare, to adopt into state rather
+    than create, keyed by any unique label:
+
+    - `gateway` - A key in ai_gateways.
+    - `route`   - The route's name, a key in that gateway's routes.
+    - `id`      - The route's existing generated ID, not its name.
+
+    Set per account, in ai_gateway.tfvars, for the same reason as
+    ai_gateway_import_keys. Read imports.tf first: a route whose elements
+    differ from the dashboard's must not be adopted.
+  EOT
+  type = map(object({
+    gateway = string
+    route   = string
+    id      = string
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for r in values(var.ai_gateway_route_import_ids) :
+      contains(keys(var.ai_gateways), r.gateway) && contains(keys(try(var.ai_gateways[r.gateway].routes, {})), r.route)
+    ])
+    error_message = "Every ai_gateway_route_import_ids entry must name a gateway key in ai_gateways and a route declared under it."
+  }
+
+  validation {
+    condition     = alltrue([for r in values(var.ai_gateway_route_import_ids) : trimspace(r.id) != ""])
+    error_message = "ai_gateway_route_import_ids[*].id must be the route's existing ID, from GET /accounts/<account_id>/ai-gateway/gateways/<gateway_id>/routes."
+  }
+}
+
 variable "default_authentication" {
   type        = bool
   description = "Authentication for a gateway that does not state it. Set in defaults.auto.tfvars."

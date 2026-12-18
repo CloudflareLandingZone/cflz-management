@@ -272,6 +272,31 @@ variable "device_custom_profiles" {
   }
 }
 
+variable "device_custom_profile_import_ids" {
+  description = <<-EOT
+    Custom profiles that already exist at Cloudflare, to adopt into state
+    rather than create: a key from device_custom_profiles => that profile's
+    existing policy ID. See imports.tf.
+
+    Set per account, in devices.tfvars: this layer's code is shared by every
+    account, so an adoption written into imports.tf itself would be attempted
+    in all of them. An entry is a no-op once the profile is in state, and can
+    be removed after the apply that adopts it.
+  EOT
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition     = alltrue([for key in keys(var.device_custom_profile_import_ids) : contains(keys(var.device_custom_profiles), key)])
+    error_message = "Every device_custom_profile_import_ids key must match an entry in device_custom_profiles. That entry's settings are what the adopted profile is then held to."
+  }
+
+  validation {
+    condition     = alltrue([for id in values(var.device_custom_profile_import_ids) : trimspace(id) != ""])
+    error_message = "device_custom_profile_import_ids values must be existing policy IDs, from GET /accounts/<account_id>/devices/policies."
+  }
+}
+
 # -----------------------------------------------------------------------------
 # Platform baseline - set in defaults.auto.tfvars
 # -----------------------------------------------------------------------------

@@ -59,7 +59,11 @@ locals {
       for domain in bucket.custom_domains :
       "r2_buckets.${key}: \"${domain.hostname}\" is not within \"${var.zones[domain.zone_key].domain_name}\""
       if contains(keys(var.zones), domain.zone_key)
-      && !endswith(lower(domain.hostname), lower(var.zones[domain.zone_key].domain_name))
+      # Apex or ".<apex>" suffix, so "app.notexample.com" does not pass for "example.com".
+      && !(
+        lower(trimspace(domain.hostname)) == lower(trimspace(var.zones[domain.zone_key].domain_name))
+        || endswith(lower(trimspace(domain.hostname)), ".${lower(trimspace(var.zones[domain.zone_key].domain_name))}")
+      )
     ]
   ])
 

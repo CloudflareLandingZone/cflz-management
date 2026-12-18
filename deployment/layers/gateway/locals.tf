@@ -489,10 +489,19 @@ locals {
   # than broken.
   tls_decrypt_state = var.gateway_settings == null ? "unmanaged" : tostring(try(var.gateway_settings.tls_decrypt.enabled, "unset"))
 
-  uninspected_http_policies = local.tls_decrypt_state == "true" ? [] : sort([
-    for key, policy in var.gateway_policies : "gateway_policies.${key} (action = \"${policy.action}\")"
-    if policy.type == "http" && policy.action != "off"
-  ])
+  # Baseline HTTP rules count too. The module's own version of this check only
+  # exists while it manages the settings, so with gateway_settings null this is
+  # the only place a selected baseline HTTP rule is caught.
+  uninspected_http_policies = local.tls_decrypt_state == "true" ? [] : sort(concat(
+    [
+      for key in local.selected_baseline_keys : "gateway_baseline_policies.${key} (action = \"${local.gateway_baseline_catalogue[key].action}\")"
+      if local.gateway_baseline_catalogue[key].type == "http" && local.gateway_baseline_catalogue[key].action != "off"
+    ],
+    [
+      for key, policy in var.gateway_policies : "gateway_policies.${key} (action = \"${policy.action}\")"
+      if policy.type == "http" && policy.action != "off"
+    ],
+  ))
 
   untrusted_cert_pass_through_used = sort(concat(
     [

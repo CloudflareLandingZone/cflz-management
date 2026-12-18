@@ -24,7 +24,6 @@ waf_policies = {
       "geoblock_countries",
       "block_admin_from_untrusted",
       "block_known_exploit_paths",
-      "challenge_undisclosed_bots",
     ]
 
     # Observe first: this zone has no traffic history to size a limit from.

@@ -198,6 +198,86 @@ variable "pages_projects" {
   }
 }
 
+variable "pages_project_import_keys" {
+  description = <<-EOT
+    Projects that already exist at Cloudflare, to adopt into state rather than
+    create: keys from pages_projects. The import uses that entry's name, since
+    a project's ID is its name. See imports.tf.
+
+    Set per account, in pages.tfvars: this layer's code is shared by every
+    account, so an adoption written into imports.tf itself would be attempted
+    in all of them. An entry is a no-op once the project is in state, and can
+    be removed after the apply that adopts it.
+  EOT
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for key in var.pages_project_import_keys : contains(keys(var.pages_projects), key)])
+    error_message = "Every pages_project_import_keys entry must be a key in pages_projects. That entry's settings are what the adopted project is then held to."
+  }
+}
+
+variable "pages_domain_import_hostnames" {
+  description = <<-EOT
+    Custom domains already attached to a project at Cloudflare, to adopt into
+    state rather than add again: a key from pages_projects => hostnames from
+    that project's custom_domains. See imports.tf.
+
+    Set per account, in pages.tfvars, for the same reason as
+    pages_project_import_keys.
+  EOT
+  type        = map(set(string))
+  default     = {}
+
+  validation {
+    condition = alltrue(flatten([
+      for key, hostnames in var.pages_domain_import_hostnames : [
+        for hostname in hostnames : contains(
+          [for domain in try(var.pages_projects[key].custom_domains, []) : lower(trimspace(domain.hostname))],
+          lower(trimspace(hostname))
+        )
+      ]
+    ]))
+    error_message = "Every pages_domain_import_hostnames entry must name a key in pages_projects and hostnames listed in that project's custom_domains."
+  }
+}
+
+variable "pages_dns_record_import_ids" {
+  description = <<-EOT
+    CNAMEs that already exist for a custom domain, to adopt into state rather
+    than create: a key from pages_projects => hostname => that record's
+    existing ID. Only for a custom domain with a zone_key, since only those get
+    a record from this layer. See imports.tf.
+
+    Set per account, in pages.tfvars, for the same reason as
+    pages_project_import_keys.
+  EOT
+  type        = map(map(string))
+  default     = {}
+
+  validation {
+    condition = alltrue(flatten([
+      for key, records in var.pages_dns_record_import_ids : [
+        for hostname in keys(records) : contains(
+          [for domain in try(var.pages_projects[key].custom_domains, []) : lower(trimspace(domain.hostname)) if domain.zone_key != null],
+          lower(trimspace(hostname))
+        )
+      ]
+    ]))
+    error_message = "Every pages_dns_record_import_ids entry must name a key in pages_projects and a hostname in that project's custom_domains that has a zone_key."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for records in values(var.pages_dns_record_import_ids) : [
+        for id in values(records) : can(regex("^[0-9a-f]{32}$", trimspace(id)))
+      ]
+    ]))
+    error_message = "pages_dns_record_import_ids values must be DNS record IDs (32 hexadecimal characters), from GET /zones/<zone_id>/dns_records?name=<hostname>."
+  }
+}
+
 variable "pages_project_secrets" {
   type = map(object({
     production = optional(map(string), {})

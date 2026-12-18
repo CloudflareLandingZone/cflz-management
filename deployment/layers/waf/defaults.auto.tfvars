@@ -66,8 +66,10 @@ default_zone_tier = "free"
 # Lowest plan allowed to carry bot_traffic rules
 bot_traffic_min_tier = "pro"
 
-# Lowest plan allowed to carry managed rulesets
-managed_rules_min_tier = "enterprise"
+# Lowest plan allowed to carry managed rulesets. Pro is Cloudflare's published
+# floor for both the Cloudflare Managed Ruleset and the OWASP Core Ruleset.
+# Raise it only if your account's entitlement genuinely differs.
+managed_rules_min_tier = "pro"
 
 # OWASP tuning for Managed Ruleset
 waf_owasp_paranoia_level  = 1

@@ -34,6 +34,10 @@ locals {
     for key, lb in var.load_balancers :
     "load_balancers.${key}: \"${lb.lb_hostname}\" is not within \"${var.zones[lb.zone_key].domain_name}\""
     if contains(keys(var.zones), lb.zone_key)
-    && !endswith(lower(lb.lb_hostname), lower(var.zones[lb.zone_key].domain_name))
+    # Apex or ".<apex>" suffix, so "app.notexample.com" does not pass for "example.com".
+    && !(
+      lower(trimspace(lb.lb_hostname)) == lower(trimspace(var.zones[lb.zone_key].domain_name))
+      || endswith(lower(trimspace(lb.lb_hostname)), ".${lower(trimspace(var.zones[lb.zone_key].domain_name))}")
+    )
   ]
 }

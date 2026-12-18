@@ -8,7 +8,8 @@ reserved_precedence_ceiling = 100
 # Gateway actions this layer refuses. Empty by default: "off" (Do Not Inspect)
 # is the one worth thinking hardest about and it is also what a Microsoft 365
 # deployment needs. Set ["off"] on an account where inspection is never to be
-# turned off outside the baseline.
+# turned off at all: the check covers selected baseline policies too, so it also
+# refuses bypass_trusted_applications and bypass_trusted_application_types.
 restricted_actions = []
 
 # Storing the matched content of a DLP hit in Cloudflare's logs. 

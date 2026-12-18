@@ -9,7 +9,7 @@ Summary of the WAF baseline as implemented, for use when filling in the AppSec /
   - Assembly: `locals.tf`
   - Guards: `preflight.tf`
   - Platform defaults: `defaults.auto.tfvars`
-- Module: `modules/waf/`
+- Module: `CloudflareLandingZone/lz-waf/cloudflare` from the Terraform Registry, version pinned in `waf.tf`
 - Per-account config: `deployment/accounts/<account>/waf.tfvars`
 
 The account values in section 6 are sample/placeholder data (RFC 5737 IPs, example.com).
@@ -49,7 +49,7 @@ The account values in section 6 are sample/placeholder data (RFC 5737 IPs, examp
 | `waf_html_submission_skip_rule_ids` | `[]` | Cloudflare Managed rule IDs to skip, taken from Security Events |
 | `default_zone_tier` | `free` | Plan assumed when a zone has no `zone_tier` |
 | `bot_traffic_min_tier` | `pro` | Lowest plan allowed to use `bot_traffic` |
-| `managed_rules_min_tier` | **`enterprise`** | Lowest plan allowed to use managed rulesets. See issue 1 |
+| `managed_rules_min_tier` | `pro` | Lowest plan allowed to use managed rulesets. Pro is Cloudflare's published floor for both managed rulesets |
 
 ## 3. Rule catalogue
 
@@ -76,8 +76,10 @@ The account values in section 6 are sample/placeholder data (RFC 5737 IPs, examp
 | `geoblock_countries` | Baseline - block disallowed countries | `ip.geoip.country in {countries}` | block | Countries set |
 | `block_listed_ips` | Baseline - block addresses on the account IP blocklist | `ip.src in $<list_name>` | block | `waf_ip_blocklist_name` set. The list is created by the `lists` layer (applied first) and its entries are managed outside Terraform, so an incident block needs no pipeline run |
 | `block_known_exploit_paths` | Baseline - block probes for common exploit paths | path contains `/.env`, `/.git/`, `/vendor/phpunit` or `/.aws/`, or path eq `/.DS_Store` | block | None |
-| `challenge_undisclosed_bots` | Baseline - challenge unverified automated traffic | `cf.client.bot eq false and cf.threat_score gt 14 and not ip.src in {trusted}` | managed_challenge | Trusted IPs set (see issue 2) |
+| `challenge_undisclosed_bots` | Baseline - challenge unverified automated traffic | `cf.bot_management.score ge 1 and cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource and not ip.src in {trusted}` | managed_challenge | Trusted IPs set, an Enterprise zone, and `bot_management_enabled = true` on the policy (the Bot Management add-on). Score 0 means not scored and is excluded |
 | `log_trusted_admin_access` | Baseline - log admin access from trusted networks | `(admin paths) and ip.src in {trusted}` | log | Trusted IPs set. Audit companion to `block_admin_from_untrusted` |
+| `block_disallowed_methods` | Baseline - block disallowed HTTP methods | `http.request.method in {"TRACE" "TRACK" "DEBUG"}` | block | None |
+| `block_attack_score` | Baseline - block requests scored as attacks | `cf.waf.score.class eq "attack"` (attack score 1-20) | block | A Business zone or above |
 
 ### 3.3 Baseline rate limits (`http_ratelimit`)
 
@@ -122,6 +124,8 @@ The plan fails when:
 - an exception has nothing to skip;
 - a policy uses managed rulesets on a zone below `managed_rules_min_tier`;
 - a policy uses `bot_traffic` on a zone below `bot_traffic_min_tier`;
+- a policy selects a baseline custom rule on a zone below the plan that exposes its field (`block_attack_score` needs Business, `challenge_undisclosed_bots` Enterprise);
+- a rule reads a `cf.bot_management.*` field, from the catalogue or the tenant's own rules, in a policy without `bot_management_enabled = true` (`account_waf.bot_management_enabled` at account level). Bot Management is an Enterprise add-on that `zone_tier` cannot show, and Cloudflare rejects the whole ruleset at apply on a zone without it;
 - two rules in a ruleset share a label;
 - a bot category override is an empty list.
 
@@ -165,7 +169,7 @@ A skip in custom rules can only drop the whole managed phase. Granular exclusion
 
 **account_b, `primary` (example.net, Free by default)**
 
-- **Custom rules:** `geoblock_countries` (CN, RU, IR, KP), `block_admin_from_untrusted`, `block_known_exploit_paths`, `challenge_undisclosed_bots`.
+- **Custom rules:** `geoblock_countries` (CN, RU, IR, KP), `block_admin_from_untrusted`, `block_known_exploit_paths`. `challenge_undisclosed_bots` is not selected: it needs an Enterprise zone with Bot Management.
 - **Rate limits:** `observe_only`.
 - **Not used:** managed rulesets, bot_traffic.
 - **Trusted IPs:** 198.51.100.0/24. The zone's `security_level` is `high`.
@@ -177,22 +181,22 @@ A skip in custom rules can only drop the whole managed phase. Granular exclusion
 - **Bot management:** `default_bot_management = null`, so zone bot settings are left as they are unless set.
 - **IP list:** account_a's lists layer creates `yourorg_global_ip_blocklist` (kind ip, entries managed outside Terraform).
 - **Turnstile:** a separate layer provides Turnstile widgets.
-- **Not configured anywhere in the repo:** leaked-credential detection, API Shield/schema validation, Page Shield (only its log dataset appears in Logpush), DDoS ruleset overrides, Advanced Rate Limiting, Enterprise Bot Management score rules, Firewall for AI. The HLD should list these as out of scope or future work.
+- **Not configured anywhere in the repo:** leaked-credential detection, API Shield/schema validation, Page Shield (only its log dataset appears in Logpush), DDoS ruleset overrides, Advanced Rate Limiting, Firewall for AI. Enterprise Bot Management score rules exist only as the opt-in `challenge_undisclosed_bots` baseline, which neither sample account selects. The HLD should list these as out of scope or future work.
 
 ## 8. Known issues / open items
 
 Flag these in the HLD; do not treat them as design intent.
 
-1. **Managed-rules plan gate disagrees with itself.** `defaults.auto.tfvars` sets `managed_rules_min_tier = "enterprise"`, but the variable default, its description and the precondition error message all say Pro. Because of this, **account_a `primary` (Business) fails preflight** as committed.
-2. **`challenge_undisclosed_bots` depends on `cf.threat_score`.** Cloudflare deprecated this field and it now always returns 0. So `gt 14` never matches, and the rule does nothing. Cloudflare also signalled it would disable threat-score rules after Q1 2026.
-3. **Rate-limit plan limits are not checked at plan time.** Every baseline rule uses a 60 s period. Free plans allow only 10 s and 1 rule; Pro allows up to 1 min and 2 rules. Counting expressions (`origin_error_shield`) need Business or above. So account_b's `observe_only` on a Free zone is likely to fail at apply.
-4. **account_a's blocklist is never used.** It creates `yourorg_global_ip_blocklist`, but `waf_ip_blocklist_name` is unset and `block_listed_ips` is not selected.
-5. **account_a sets blocked countries but never selects `geoblock_countries`** (see section 6).
-6. **The admin-path list blocks public login pages.** It includes `/user/login`, `/user/password` and `/user/register`, so any public site loses these for untrusted IPs (a code comment acknowledges this). `contains` is also broad: `/admin` matches `/administrator` and `/blog/admin-tips`.
+1. **Rate-limit plan limits are not checked at plan time.** Every baseline rule uses a 60 s period. Free plans allow only 10 s and 1 rule; Pro allows up to 1 min and 2 rules. Counting expressions (`origin_error_shield`) need Business or above. So account_b's `observe_only` on a Free zone is likely to fail at apply.
+2. **account_a's blocklist is never used.** It creates `yourorg_global_ip_blocklist`, but `waf_ip_blocklist_name` is unset and `block_listed_ips` is not selected.
+3. **account_a sets blocked countries but never selects `geoblock_countries`** (see section 6).
+4. **The admin-path list blocks public login pages.** It includes `/user/login`, `/user/password` and `/user/register`, so any public site loses these for untrusted IPs (a code comment acknowledges this). `contains` is also broad: `/admin` matches `/administrator` and `/blog/admin-tips`.
 
 ## References
 
-- [cf.threat_score – Cloudflare Ruleset Engine docs](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.threat_score/)
+- [cf.bot_management.score – Cloudflare Ruleset Engine docs](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.bot_management.score/)
+- [Bot Management for Enterprise – Cloudflare docs](https://developers.cloudflare.com/bots/get-started/bot-management/)
+- [cf.threat_score – Cloudflare Ruleset Engine docs](https://developers.cloudflare.com/ruleset-engine/rules-language/fields/reference/cf.threat_score/) (deprecated; why `challenge_undisclosed_bots` no longer uses it)
 - [API deprecations – Cloudflare docs](https://developers.cloudflare.com/fundamentals/api/reference/deprecations/)
 - [Cloudflare blog – automated botnet protection / threat score removal](https://blog.cloudflare.com/enhanced-security-and-simplified-controls-with-automated-botnet-protection/)
 - [Rate limiting rules – availability by plan](https://developers.cloudflare.com/waf/rate-limiting-rules/)

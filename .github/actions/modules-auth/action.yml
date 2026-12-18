@@ -13,8 +13,11 @@
 # No personal access token, so nothing is tied to a leaver and nothing expires
 # silently.
 #
-# Used by every job that runs `terraform init` - _terraform-run.yml and the
-# `validate` and `offline-plan` jobs in ci.yml.
+# Used by every job that runs `terraform init` - _terraform-run.yml,
+# state-forget.yml, state-unlock.yml and the `validate` and `offline-plan` jobs
+# in ci.yml. Those callers do not check MODULES_APP_ID or
+# MODULES_APP_PRIVATE_KEY themselves; this action does, only when it has a
+# repository to read.
 #
 # An empty `repository` means every module comes from the public Terraform
 # Registry, which needs no credential: every step is skipped, so neither the
@@ -26,11 +29,13 @@ description: Mint a short-lived App token for private module repositories and te
 
 inputs:
   app-id:
-    description: 'GitHub App ID. Repository variable MODULES_APP_ID.'
-    required: true
+    description: 'GitHub App ID. Repository variable MODULES_APP_ID. Only needed when `repository` is set.'
+    required: false
+    default: ''
   private-key:
-    description: 'The App private key. Repository secret MODULES_APP_PRIVATE_KEY.'
-    required: true
+    description: 'The App private key. Repository secret MODULES_APP_PRIVATE_KEY. Only needed when `repository` is set.'
+    required: false
+    default: ''
   repository:
     description: 'Modules repository name, without the owner. Comma-separated for several. Empty to skip: every module comes from a public registry.'
     required: false

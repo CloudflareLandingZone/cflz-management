@@ -211,6 +211,55 @@ locals {
     ]
   ])
 
+  # Rules reading cf.bot_management.* where the add-on has not been confirmed.
+  # Tenant rules are checked as well as baselines: Cloudflare rejects the
+  # ruleset just the same, and the tier gate above never sees them.
+  waf_unconfirmed_bot_management = concat(
+    flatten([
+      for key, policy in var.waf_policies : concat(
+        [
+          for name in concat(policy.baseline_custom_rules, policy.baseline_rate_limits, keys(policy.baseline_managed_exceptions)) :
+          "${key} selects \"${name}\""
+          if contains(local.waf_baseline_needs_bot_management, name)
+        ],
+        [
+          for rule in policy.custom_block_rules : "${key}.custom_block_rules \"${rule.name}\""
+          if strcontains(rule.expression, local.waf_bot_management_field)
+        ],
+        [
+          for rule in policy.rate_limiting_rules : "${key}.rate_limiting_rules \"${rule.name}\""
+          if anytrue([
+            for expr in [rule.expression, rule.counting_expression] :
+            strcontains(expr, local.waf_bot_management_field) if expr != null
+          ])
+        ],
+        [
+          for rule in policy.managed_exceptions : "${key}.managed_exceptions \"${rule.name}\""
+          if strcontains(rule.expression, local.waf_bot_management_field)
+        ],
+      )
+      if !policy.bot_management_enabled
+    ]),
+    [
+      for name in local.account_waf_selected_custom_rules :
+      "account_waf_baseline_custom_rules selects \"${name}\""
+      if !var.account_waf.bot_management_enabled
+      && contains(local.waf_baseline_needs_bot_management, name)
+    ],
+    [
+      for rule in var.account_waf.custom_rules : "account_waf.custom_rules \"${rule.name}\""
+      if var.account_waf_enabled
+      && !var.account_waf.bot_management_enabled
+      && strcontains(rule.expression, local.waf_bot_management_field)
+    ],
+    [
+      for rule in var.account_waf.managed_exceptions : "account_waf.managed_exceptions \"${rule.name}\""
+      if var.account_waf_enabled
+      && !var.account_waf.bot_management_enabled
+      && strcontains(rule.expression, local.waf_bot_management_field)
+    ],
+  )
+
   # -------------------------------------------------------------------------
   # Account-level WAF (account_waf.tf)
   # -------------------------------------------------------------------------
