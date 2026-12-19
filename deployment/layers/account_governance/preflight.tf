@@ -12,7 +12,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.unknown_permission_group_names) == 0
-      error_message = "Unknown permission group name: ${join("; ", local.unknown_permission_group_names)}. Cloudflare's catalogue is long and account-specific; check the exact wording in the dashboard under Manage Account, then Members, then Permission Groups, or supply permission_group_ids instead."
+      error_message = "Unknown permission group name: ${join("; ", local.unknown_permission_group_names)}. Check the exact name in the dashboard under Manage Account, then Members, then Permission Groups, or supply permission_group_ids instead."
     }
 
     precondition {
@@ -22,12 +22,12 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.dangling_member_keys) == 0
-      error_message = "member_keys does not match any entry in var.account_members: ${join("; ", local.dangling_member_keys)}. Valid keys: ${join(", ", sort(keys(var.account_members)))}. Left unchecked, that person would be created with only the default minimal role and none of the group's permissions."
+      error_message = "member_keys does not match any entry in var.account_members: ${join("; ", local.dangling_member_keys)}. Valid keys: ${join(", ", sort(keys(var.account_members)))}."
     }
 
     precondition {
       condition     = length(local.restricted_roles_assigned) == 0
-      error_message = "A restricted role was requested: ${join("; ", local.restricted_roles_assigned)}. Restricted roles are ${join(", ", var.restricted_role_names)}, set in layers/account_governance/defaults.auto.tfvars. Granting one is a deliberate change to that list, reviewed on its own pull request - not an account tree edit."
+      error_message = "A restricted role was requested: ${join("; ", local.restricted_roles_assigned)}. Restricted roles are ${join(", ", var.restricted_role_names)}, set in layers/account_governance/defaults.auto.tfvars. To grant one, remove it from that list first."
     }
 
     precondition {
@@ -35,9 +35,7 @@ resource "terraform_data" "preflight" {
       error_message = "Member email outside the permitted domains: ${join("; ", local.members_from_disallowed_domains)}. Permitted: ${join(", ", local.allowed_email_domains)}, set through allowed_email_domains."
     }
 
-    # Only asserted when something actually relies on the fallback. An account
-    # whose policies all name their resource groups does not care how many
-    # account-scoped groups exist.
+    # Only asserted when a policy relies on the account-scope fallback.
     precondition {
       condition     = length(local.policies_defaulting_to_account_scope) == 0 || length(local.account_scope_resource_group_ids) == 1
       error_message = "These policies name no resource group and so should cover the whole account: ${join(", ", local.policies_defaulting_to_account_scope)}. Resolving that needs exactly one account-scoped resource group, and ${length(local.account_scope_resource_group_ids)} were found for ${var.cloudflare_account_id}. Name the scope explicitly with resource_group_names; available: ${join(", ", sort(keys(local.resource_group_ids_by_name)))}."

@@ -1,6 +1,5 @@
 # Applies the platform baseline, resolves tunnel keys to the tunnel names and
-# next-hop addresses the module works in, and derives the preflight assertions,
-# so that wan.tf reads as a plain module call.
+# next-hop addresses the module works in, and derives the preflight assertions.
 
 locals {
   # Key -> Cloudflare name. GRE and IPsec tunnels share one name space on the
@@ -20,11 +19,10 @@ locals {
     { for key, tunnel in var.wan_ipsec_tunnels : key => tunnel.interface_address6 if tunnel.interface_address6 != null },
   )
 
-  # The customer end of each tunnel's /31. The module derives this too, for the
-  # routes it is given; it is repeated here because the guardrail on a
-  # hand-written nexthop has to know which addresses are ours before the module
-  # is called. `try` because a malformed prefix must reach the operator as the
-  # validation message on the variable, not as a cidrhost error inside this file.
+  # The customer end of each tunnel's /31. The module derives this too; the
+  # unmanaged-nexthop guardrail needs it before the module is called. `try` so a
+  # malformed prefix surfaces as the variable's validation message, not a
+  # cidrhost error here.
   customer_addresses_by_key = {
     for key, address in local.interface_addresses_by_key : key => try(
       cidrhost(address, 0) == split("/", address)[0] ? cidrhost(address, 1) : cidrhost(address, 0),
@@ -39,10 +37,6 @@ locals {
     )
   }
 
-  # Health checks are declared for every tunnel rather than left to Cloudflare's
-  # defaults, so that turning one off in the dashboard shows up as drift on the
-  # next plan. A tunnel that is not health checked is never withdrawn from the
-  # routing table when it fails.
   health_check_states = merge(
     {
       for key, tunnel in var.wan_gre_tunnels :
@@ -64,7 +58,8 @@ locals {
   # Module inputs
   #
   # Per-tunnel settings win; anything unset falls back to the platform baseline.
-  # coalesce is deliberately not used for the values that default to null
+  # coalesce is not used for values that default to null: it errors when every
+  # argument is null.
   gre_tunnels = [
     for key, tunnel in var.wan_gre_tunnels : {
       name                = tunnel.name
@@ -127,10 +122,8 @@ locals {
     }
   ]
 
-  # `if contains(...)` rather than a bare index: a tunnel_key pointing at nothing
-  # must reach the operator as the preflight message naming it, not as an
-  # "Invalid index" against this file or as the module complaining that a route
-  # names neither a tunnel nor a next hop.
+  # A route whose tunnel_key matches no tunnel is dropped here so the preflight
+  # check reports it by name, instead of an "Invalid index" error.
   static_routes = [
     for key, route in var.wan_static_routes : {
       prefix       = route.prefix
@@ -175,8 +168,8 @@ locals {
     if !contains(local.bgp_tunnel_keys, key)
   ])
 
-  # Governing defaults. Each of these is a configuration Cloudflare accepts
-  # happily, and that quietly costs an estate either its failover or its traffic.
+  # Guardrails: configurations Cloudflare accepts that break failover or drop
+  # traffic. Each is empty when its allow_* variable is true.
   tunnels_without_health_checks = var.allow_tunnels_without_health_checks ? [] : sort([
     for path, enabled in local.health_check_states : path if !enabled
   ])
@@ -188,9 +181,8 @@ locals {
     if contains(local.default_route_prefixes, trimspace(route.prefix))
   ])
 
-  # RFC 1918, RFC 6598 carrier-grade NAT space, and IPv6 unique-local. The
-  # default route is excluded because it has a gate of its own and reporting it
-  # under both reads as two separate problems.
+  # Private space: RFC 1918, RFC 6598 carrier-grade NAT, and IPv6 unique-local.
+  # The default route is excluded; allow_default_static_route gates it.
   public_prefix_routes = var.allow_public_static_route_prefixes ? [] : sort([
     for key, route in var.wan_static_routes : "wan_static_routes.${key} (${route.prefix})"
     if !contains(local.default_route_prefixes, trimspace(route.prefix))

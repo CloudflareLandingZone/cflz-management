@@ -1,6 +1,5 @@
 # Applies the platform baseline, resolves zone keys and each job's destination,
-# and derives the preflight assertions, so that logpush.tf reads as a plain
-# module call.
+# and derives the preflight assertions.
 
 locals {
   # Only zones a zone-scoped job targets are looked up, so an account that
@@ -135,9 +134,7 @@ locals {
   # user:password@ in any URI.
   credential_pattern = "(?i)([?&](access-key-id|secret-access-key|sig|api-key|apikey|token|password|secret|header_[a-z0-9_-]+)=|^sumo://|://[^/?#@]+:[^/?#@]+@)"
 
-  # Not gated: a committed credential is already leaked by the time anyone reads
-  # the plan, and there is no configuration that makes committing one right.
-  # Only the key is reported - the value is the secret.
+  # No allow_* override. Only the key is reported - the value is the secret.
   committed_credentials = sort([
     for key, job in var.logpush_jobs : "logpush_jobs.${key}"
     if job.destination_conf == null ? false : can(regex(local.credential_pattern, job.destination_conf))
@@ -161,7 +158,8 @@ locals {
     if job.output_options.sample_rate == null ? false : job.output_options.sample_rate < 1
   ])
 
-  missing_required_datasets = sort([
+  # Account datasets are the account folder's job; an environment is not checked.
+  missing_required_datasets = var.folder_scope != "platform" ? [] : sort([
     for dataset in var.required_logpush_account_datasets : dataset
     if length([
       for job in var.logpush_jobs : job

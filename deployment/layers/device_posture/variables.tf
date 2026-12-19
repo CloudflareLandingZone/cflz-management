@@ -108,13 +108,11 @@ variable "device_posture_integration_secrets" {
 
       TF_VAR_device_posture_integration_secrets={"intune":{"client_secret":"<secret>"}}
 
-    A credential written into a .tfvars is committed the moment somebody runs
-    `git add .`, and .gitignore will not save you: accounts/*/*.tfvars is
-    explicitly un-ignored so account trees can be committed.
+    Never put a credential in a .tfvars: .gitignore un-ignores the account
+    trees, so it is committed.
 
-    The value reaches Terraform state and the saved plan in plain text, because
-    Terraform records what it sent. Each credential reads device inventory out of
-    an MDM or EDR, so scope it read-only at the provider, give it an expiry, and
+    The value is stored in plain text in Terraform state and the saved plan.
+    Scope each credential read-only at the provider, give it an expiry, and
     rotate it by updating the environment secret and re-applying.
   EOT
 }
@@ -156,8 +154,8 @@ variable "device_posture_rules" {
     - `integration_id`  - The same, for an integration managed elsewhere. Exactly
                           one of the two.
     - `input`           - What the check compares against. The fields per type are
-                          listed on the `rules` variable in modules/device_posture.
-                          The common ones:
+                          listed on the lz-device-posture module's `rules`
+                          variable. The common ones:
                             os_version       - operating_system, operator, version
                                                (full semver: "10.0.19045")
                             disk_encryption  - require_all = true, or check_disks
@@ -273,10 +271,9 @@ variable "derive_posture_expiration" {
     schedule for a device check, the integration's interval for a service
     provider check. Twice is Cloudflare's own recommendation.
 
-    Without an expiration, a result stands until the device reports again. A
-    laptop that stops reporting - WARP switched off, the machine offline, the
-    agent removed - keeps its last pass indefinitely, and the policy requiring
-    that pass keeps admitting it.
+    Without an expiration, a result stands until the device reports again, so a
+    device that stops reporting (WARP off, offline, agent removed) keeps its last
+    pass indefinitely.
 
     A rule reading through an integration managed elsewhere (integration_id)
     has no interval this layer can see, so it gets no derived expiration. Set
@@ -292,10 +289,8 @@ variable "require_signed_binary_checks" {
     Fail the plan for a file, application, sentinelone or carbonblack check with
     no signing certificate thumbprint.
 
-    Without one the check passes for any binary at that path. A user who can
-    write there - or anything running as them - satisfies "the EDR agent is
-    running" with an empty executable of the right name. The thumbprint pins it
-    to the vendor's signature and, unlike sha256, survives the vendor's updates.
+    Without one the check passes for any binary at that path. The thumbprint pins
+    it to the vendor's signature and, unlike sha256, survives the vendor's updates.
     Cloudflare suggests testing a new check without it first; turn this off for
     that, on a pull request that says so, and back on afterwards.
   EOT

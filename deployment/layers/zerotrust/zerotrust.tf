@@ -2,8 +2,7 @@
 # applications behind it.
 #
 # One module instance per account, because one Cloudflare account is one Zero
-# Trust organization. There is no for_each here: the account is the run, and its
-# ID comes from accounts/<account>/account.tfvars.
+# Trust organization.
 #
 # Types var.access_groups and var.access_policies, which are declared `any` so
 # that the rule set object is written once rather than six times. It creates

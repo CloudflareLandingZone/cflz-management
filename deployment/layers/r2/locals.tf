@@ -1,5 +1,5 @@
 # Applies the platform baseline, resolves zone keys to zone IDs, and derives the
-# preflight assertions, so that r2.tf reads as a plain module call.
+# preflight assertions.
 
 locals {
   # Only zones a custom domain actually targets are looked up, so a deployment
@@ -15,17 +15,15 @@ locals {
 
   # Per-bucket settings win; anything unset falls back to the platform baseline.
   #
-  # coalesce is deliberately not used for the three that default to null: it
-  # raises an error when every argument is null, which is the ordinary "let
-  # Cloudflare decide" case here rather than a mistake.
+  # Not coalesce: it errors when every argument is null, which here is the
+  # ordinary "let Cloudflare decide" case.
   r2_buckets = {
     for key, bucket in var.r2_buckets : key => merge(bucket, {
       location      = bucket.location != null ? bucket.location : var.default_bucket_location
       storage_class = bucket.storage_class != null ? bucket.storage_class : var.default_storage_class
       jurisdiction  = bucket.jurisdiction != null ? bucket.jurisdiction : var.default_jurisdiction
 
-      # null means "inherit the baseline", [] means "deliberately none". Those
-      # are different answers, which is why the variable carries no default.
+      # null means "inherit the baseline", [] means "deliberately none".
       lifecycle_rules = bucket.lifecycle_rules != null ? bucket.lifecycle_rules : var.default_lifecycle_rules
 
       # `if contains(...)` rather than a bare index: a zone_key pointing at
@@ -59,7 +57,7 @@ locals {
       for domain in bucket.custom_domains :
       "r2_buckets.${key}: \"${domain.hostname}\" is not within \"${var.zones[domain.zone_key].domain_name}\""
       if contains(keys(var.zones), domain.zone_key)
-      # Apex or ".<apex>" suffix, so "app.notexample.com" does not pass for "example.com".
+      # Apex or ".<apex>" suffix, so "app.notexample.test" does not pass for "example.test".
       && !(
         lower(trimspace(domain.hostname)) == lower(trimspace(var.zones[domain.zone_key].domain_name))
         || endswith(lower(trimspace(domain.hostname)), ".${lower(trimspace(var.zones[domain.zone_key].domain_name))}")
@@ -67,8 +65,7 @@ locals {
     ]
   ])
 
-  # Governing defaults. Each of these is a configuration that Cloudflare accepts
-  # happily and that quietly widens who can read the data.
+  # Guardrails, each lifted by its allow_* variable.
   public_r2_dev_buckets = var.allow_public_r2_dev_domains ? [] : [
     for key, bucket in var.r2_buckets : "r2_buckets.${key} (\"${bucket.name}\")"
     if bucket.public_r2_dev_domain

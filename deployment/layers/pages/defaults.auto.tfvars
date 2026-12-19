@@ -2,18 +2,14 @@
 
 default_production_branch = "main"
 
-# Every branch pushed gets a preview. That is what makes Pages useful for review,
-# and what makes the access default below matter.
+# Every pushed branch gets a preview.
 default_preview_deployment_setting = "all"
 
-# Every preview is published on *.<project>.pages.dev and is public by default -
-# including branches nobody meant to show anyone. Asking for Access on previews
-# is the baseline; a project states "all" for an internal portal, or "none" with
-# the gate below.
+# Previews are public on *.<project>.pages.dev unless behind Access. A project
+# states "all" for an internal portal, or "none" with the gate below.
 default_access_protection = "previews"
 
-# A public preview of an unreleased branch is a disclosure, not a diff. Opening one
-# up takes a pull request that says why.
+# Set true only on a pull request that says why.
 allow_unprotected_previews = false
 
 # A custom domain with no CNAME sits at "pending" forever and nothing says so.

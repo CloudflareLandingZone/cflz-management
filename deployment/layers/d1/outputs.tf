@@ -5,9 +5,8 @@ output "d1_databases" {
 
       wrangler d1 migrations apply "$DATABASE_NAME" --remote
 
-    `file_size` and `num_tables` are read at refresh rather than managed, and are
-    here because D1's ceiling is 10 GB per database and nothing else in the
-    pipeline reports the approach to it.
+    `file_size` and `num_tables` are read at refresh rather than managed, for
+    watching D1's 10 GB per-database limit.
   EOT
   value = {
     for key, database in module.d1_databases : key => {

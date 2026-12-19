@@ -1,6 +1,5 @@
 # Applies the platform baseline, resolves logical keys to real IDs, loads any KV
-# data files, and derives the preflight assertions, so that workers.tf reads as
-# four plain module calls.
+# data files, and derives the preflight assertions.
 
 locals {
   # Only zones a route or a custom domain actually targets are looked up, so a
@@ -86,11 +85,10 @@ locals {
   }
 
   # Queues
-  # Split in two, and the split is load-bearing rather than tidy. `queues` is
-  # derived from variables alone and feeds module.queues, so the queue itself can
-  # be created without waiting on anything; `queue_consumers` resolves logical
-  # keys through module outputs and feeds module.queue_consumers, which is what
-  # orders the consumer behind the Worker that serves it.
+  # Split in two. `queues` is derived from variables alone and feeds
+  # module.queues, so the queue can be created without waiting on anything;
+  # `queue_consumers` resolves logical keys through module outputs and feeds
+  # module.queue_consumers, which orders the consumer behind its Worker.
   #
   # Anything feeding module.queues must never read module.worker_scripts or
   # module.queues: a producer's queue binding reads module.queues, and Terraform
@@ -133,12 +131,11 @@ locals {
   # Workers
   # Per-Worker settings win; anything unset falls back to the platform baseline.
   #
-  # Split in two on purpose. `worker_baseline` resolves everything that can be
-  # decided from variables and from the filesystem, so preflight.tf can assert on
-  # it at plan time. `worker_scripts` adds the parts that depend on a module
-  # output or a data source, which are unknown until the KV namespaces exist - a
-  # precondition reading those would be deferred to apply, which is exactly when
-  # a guardrail is no longer useful.
+  # Split in two. `worker_baseline` resolves everything that can be decided from
+  # variables and the filesystem, so preflight.tf can assert on it at plan time.
+  # `worker_scripts` adds the parts that depend on a module output or a data
+  # source, which can be unknown until apply; a precondition reading those would
+  # be deferred to apply.
   worker_baseline = {
     for key, script in var.worker_scripts : key => {
       name = script.name
@@ -286,8 +283,6 @@ locals {
     ]
   ]))
 
-  # The consumer side names two things by key: the Worker that reads the queue,
-  # and the queue that failed messages land in.
   dangling_queue_consumer_worker_keys = distinct([
     for key, queue in var.queues :
     "queues.${key}.consumer -> worker_key = \"${queue.consumer.worker_key}\""
@@ -399,11 +394,11 @@ locals {
 
   # Cloudflare rejects a route or a custom domain outside its zone, but only after
   # the Worker exists, leaving a half-applied layer behind.
-  # A bare suffix match would let "app.notexample.com" pass for "example.com",
+  # A bare suffix match would let "app.notexample.test" pass for "example.test",
   # so a host must be the apex or end in ".<apex>". A route's leading "*" is
-  # Cloudflare's prefix wildcard: "*example.com" covers the apex and every
-  # subdomain, "*.example.com" only subdomains. Dropping it leaves "example.com"
-  # or ".example.com", both of which pass, while "*notexample.com" still fails.
+  # Cloudflare's prefix wildcard: "*example.test" covers the apex and every
+  # subdomain, "*.example.test" only subdomains. Dropping it leaves "example.test"
+  # or ".example.test", both of which pass, while "*notexample.test" still fails.
   route_zone_checks = flatten([
     for key, script in var.worker_scripts : [
       for route in script.routes : {
@@ -434,8 +429,8 @@ locals {
     ]
   ])
 
-  # Governing defaults. Each of these is a configuration Cloudflare accepts
-  # happily and that quietly costs somebody an afternoon later.
+  # Governing defaults. Each is accepted by Cloudflare and rejected here unless
+  # its allow_* variable is set.
   inline_secret_bindings = var.allow_inline_secret_text ? [] : distinct(flatten([
     for key, script in var.worker_scripts : [
       for binding in script.bindings : "worker_scripts.${key}.bindings.${binding.name}"

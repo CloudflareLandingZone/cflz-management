@@ -1,6 +1,6 @@
 # Layer device_posture - platform baseline. Auto-loaded from this directory.
 
-# Cloudflare's own default, stated so it is visible and so the value in state matches what the API reports.
+# Cloudflare's own default. Minimum 1m.
 default_posture_schedule = "5m"
 
 # How often Cloudflare polls a service provider. Shorter revokes a non-compliant device sooner and costs more third-party API calls.

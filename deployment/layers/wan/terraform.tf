@@ -31,18 +31,11 @@ terraform {
   # also serialises per state key. See ../zones/terraform.tf for the full
   # reasoning, including why required_version is 1.12.
   #
-  # THIS LAYER'S STATE HOLDS LIVE CREDENTIALS. Every IPsec pre-shared key supplied
-  # through wan_ipsec_tunnel_psks is in it in plain text, because Cloudflare stores
-  # the key and Terraform records what it sent. Marking the variable sensitive
-  # keeps the value out of console output and out of the plan comment on a pull
-  # request; it does not encrypt state.
-  #
-  # Treat a leak of this state as a network compromise rather than a configuration
-  # disclosure. A PSK plus the two endpoint addresses - both also in here - is
-  # everything needed to stand up the customer end of a tunnel into the estate.
-  # Rotate every PSK it contains, at both ends. Keep the R2 bucket private, keep
-  # its keys in GitHub Environments, and remember that a saved plan file is
-  # exactly as sensitive.
+  # THIS LAYER'S STATE HOLDS LIVE CREDENTIALS: every IPsec pre-shared key from
+  # wan_ipsec_tunnel_psks, in plain text. `sensitive` keeps it out of plan output,
+  # not out of state. A PSK plus the endpoint addresses (also in state) is enough
+  # to stand up the customer end of a tunnel, so a leaked state or saved plan file
+  # means rotating every PSK it contains, at both ends.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

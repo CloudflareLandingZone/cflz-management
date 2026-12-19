@@ -14,11 +14,11 @@
 #   Zone     DNS:Edit               - to write the proxied CNAME that points the
 #                                     hostname at the tunnel
 #
-# It deliberately carries nothing from the Access or Gateway permission groups.
-# This token decides what is reachable; it cannot decide who may reach it.
+# No Access or Gateway permissions: this token decides what is reachable, not
+# who may reach it.
 #
-# What it CAN do is worth stating plainly. It can publish any internal service on
-# a public hostname, route any private range to any connector, and - because
-# the connector token endpoint accepts the same permission - fetch the token that
-# runs any tunnel on the account. Give it the same reviewer list as zerotrust.
+# It can still publish any internal service on a public hostname, route any
+# private range to any connector, and fetch the token of any tunnel on the
+# account (the connector token endpoint accepts the same permission). Give it
+# the same reviewer list as zerotrust.
 provider "cloudflare" {}

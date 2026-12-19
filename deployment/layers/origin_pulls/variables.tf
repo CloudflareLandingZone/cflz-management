@@ -1,10 +1,9 @@
 # Layer origin_pulls - Authenticated Origin Pulls, the mutual TLS between the
 # Cloudflare edge and the origin.
 #
-# The zone inventory and the account ID are declared with the same shape and the
-# same text as in layers/zones, because accounts/<account>/zones.tfvars and
-# account.tfvars are passed to both and Terraform rejects a var file containing a
-# variable the root module does not declare. See .github/scripts/tf-varfiles.sh.
+# The zone inventory and the account ID are declared with the same shape as in
+# layers/zones: .github/scripts/tf-varfiles.sh passes zones.tfvars and
+# account.tfvars only to a layer that declares every variable they assign.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -22,19 +21,17 @@ variable "cloudflare_account_id" {
 
 variable "zones" {
   description = <<-EOT
-    Zone inventory: the logical key => domain name mapping for this account,
-    from accounts/<account>/zones.tfvars. Shared verbatim with every layer that
-    resolves a zone key to a zone ID.
+    Zone inventory: the logical key => domain name mapping, from zones.tfvars
+    in the same folder as this layer's tfvars. Shared verbatim with every layer
+    that resolves a zone key to a zone ID.
 
     This layer reads `domain_name` and nothing else - it is what
     data.cloudflare_zone filters on to turn an origin_pulls key into a zone ID,
     and what qualifies a relative hostname.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) Declared only so this file remains passable to
-                      this layer; a var file carrying an attribute the root
-                      module does not accept is rejected outright. Nothing here
-                      reads it.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -99,7 +96,7 @@ variable "origin_pulls" {
 
     Turning any of this on changes nothing at the origin by itself: the origin
     has to be configured to require and verify a client certificate. Apply this
-    first, install the origin_trust_bundle output, and switch the origin to
+    first, install the origin_trust_bundles output, and switch the origin to
     require a certificate last. Doing it the other way round fails every request
     in between.
   EOT
@@ -131,18 +128,14 @@ variable "origin_pull_certificates" {
 
     THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
     TF_VAR_origin_pull_certificates, mapped in _terraform-run.yml from the
-    <account>-plan environment's TF_VAR_ORIGIN_PULL_CERTIFICATES secret - the
-    plan environment, not the apply one, because apply runs a saved plan file and
-    never re-reads TF_VAR_:
+    TF_VAR_ORIGIN_PULL_CERTIFICATES secret of the folder's plan environment
+    (<account>-plan or <account>-<env>-plan) - the plan environment, not the
+    apply one, because apply runs a saved plan file and never re-reads TF_VAR_:
 
       TF_VAR_origin_pull_certificates={"api_origin":{"certificate":"-----BEGIN CERTIFICATE-----\n...","private_key":"-----BEGIN PRIVATE KEY-----\n..."}}
 
-    Three things follow, and none of them is optional reading.
-
-    A private key written into a .tfvars is committed the moment somebody runs
-    `git add .`, and .gitignore will not save you: accounts/*/*.tfvars is
-    explicitly un-ignored so account trees can be committed. CI greps committed
-    tfvars for credential-shaped strings, but that is a backstop, not a control.
+    Never put a private key in a .tfvars: account tfvars are un-ignored in
+    .gitignore, and CI's grep for credential-shaped strings is only a backstop.
 
     The key reaches Terraform state and the saved plan in plain text, because
     Terraform records what it sent. Whoever holds either can present this
@@ -161,7 +154,7 @@ variable "origin_pull_certificates" {
 variable "default_zone_level_enabled" {
   type        = bool
   default     = false
-  description = "Zone-level Authenticated Origin Pulls for a zone in var.origin_pulls that does not set `enabled`. Off by default: switching it on before the origin trusts the certificate is harmless, but it is still a change to what the edge sends every origin in the zone, and it should be asked for rather than inherited."
+  description = "Zone-level Authenticated Origin Pulls for a zone in var.origin_pulls that does not set `enabled`. Turning it on is harmless before the origin requires a certificate, but changes what the edge sends every origin in the zone."
 }
 
 variable "allow_shared_cloudflare_certificate" {

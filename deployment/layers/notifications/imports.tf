@@ -1,12 +1,9 @@
 # Adopting notification policies and webhooks that already exist.
 #
-# WHY THIS FILE EXISTS
-# Most accounts already have policies: somebody ticked "notify me" in the
-# dashboard for a certificate or an origin error long before this layer. Applied
-# against those, this layer does not fail - Cloudflare allows two policies with
-# the same name and alert type - it creates a second copy, and every alert then
-# arrives twice, once from a policy nobody manages. Check the account before the
-# first apply of this layer:
+# Cloudflare allows two policies with the same name and alert type, so applying
+# over policies created in the dashboard does not fail: it creates a second
+# copy, and every alert arrives twice. Check the account before the first apply
+# of this layer:
 #
 #   curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
 #     "https://api.cloudflare.com/client/v4/accounts/<account_id>/alerting/v3/policies" \
@@ -16,20 +13,20 @@
 #     "https://api.cloudflare.com/client/v4/accounts/<account_id>/alerting/v3/destinations/webhooks" \
 #     | jq -r '.result[] | [.id, .type, .name] | @tsv'
 #
-# The second query returns each webhook's URL as well; it is left out above
-# because for a chat service the URL is the credential. Do not paste the full
-# response into a ticket or a pull request.
+# The webhooks response also holds each URL, which for a chat service is the
+# credential. Do not paste the full response into a ticket or a pull request.
 #
 # For anything that matches what notifications.tfvars declares, map each
 # logical key to its EXISTING ID in notification_webhook_import_ids or
-# notification_policy_import_ids, in that account's notifications.tfvars -
-# never in this file: every account runs this same code, so an ID written here
-# would be imported in every account. Both import ids are "<account_id>/<id>". `import` blocks are resolved at plan time, so the saved
+# notification_policy_import_ids, in the notifications.tfvars that declares it -
+# never in this file: every folder that runs this layer runs this code, so an
+# ID written here would be imported in all of them. Both import ids are
+# "<account_id>/<id>". `import` blocks are resolved at plan time, so the saved
 # plan the pipeline applies already carries the import - no `terraform import`
 # CLI run and no local init.
 #
-# Read the first plan after this lands before approving it. It reconciles what
-# is at Cloudflare today against notifications.tfvars: a recipient somebody
+# Review the plan that adopts them before approving it. It reconciles what is
+# at Cloudflare today against notifications.tfvars: a recipient somebody
 # added in the dashboard shows up there as a removal, and an adopted webhook
 # shows its secret as a change, because Cloudflare never returns one.
 #

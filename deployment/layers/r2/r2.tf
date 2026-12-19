@@ -6,7 +6,6 @@ module "r2_buckets" {
 
   for_each = local.r2_buckets
 
-  # R2 buckets are account-scoped. No zone is involved unless a custom domain is.
   account_id = var.cloudflare_account_id
 
   name          = each.value.name

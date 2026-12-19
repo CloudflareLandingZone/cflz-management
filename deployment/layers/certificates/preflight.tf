@@ -12,16 +12,15 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.orphaned_certificate_keys) == 0
-      error_message = "certificates has entries with no matching zone in var.zones: ${join(", ", local.orphaned_certificate_keys)}. Valid zone keys: ${join(", ", keys(var.zones))}. Left unchecked, a zone somebody believed had a certificate ordered would not, and the plan would still go green."
+      error_message = "certificates has entries with no matching zone in var.zones: ${join(", ", local.orphaned_certificate_keys)}. Valid zone keys: ${join(", ", keys(var.zones))}."
     }
 
     precondition {
       condition     = length(local.missing_certificates) == 0
-      error_message = "These custom certificates name material that was not supplied: ${join("; ", local.missing_certificates)}. Supplied keys: ${join(", ", local.supplied_certificate_keys)}. The material arrives from the pipeline as TF_VAR_custom_certificates, from the <account>-plan environment, keyed by the same key - never from a .tfvars file."
+      error_message = "These custom certificates name material that was not supplied: ${join("; ", local.missing_certificates)}. Supplied keys: ${join(", ", local.supplied_certificate_keys)}. Supply it as TF_VAR_custom_certificates in the folder's plan environment (<account>-plan or <account>-<env>-plan), keyed by the same key, not in a .tfvars file."
     }
 
-    # A private key nobody uses is one nobody rotates and nobody misses when it
-    # leaks - and it is in this layer's state whether it is used or not.
+    # Unused material still reaches this layer's state, private key included.
     precondition {
       condition     = length(local.orphaned_certificates) == 0
       error_message = "custom_certificates holds material nothing refers to: ${join(", ", local.orphaned_certificates)}. Either an entry was removed and its material was not, or a certificate_key is misspelled. Remove it from the environment secret, and revoke it at its CA if it was ever deployed."

@@ -1,35 +1,35 @@
 output "policy_ids" {
-  description = "Gateway policy ID per normalised policy name. This is what a Cloudflare support case, an audit export or an out-of-band API call needs to identify a rule."
+  description = "Gateway policy ID per normalised policy name."
   value       = module.gateway.policy_ids
 }
 
 output "policies_by_type" {
-  description = "Normalised policy names grouped by DNS, network and HTTP, each list in the order Gateway evaluates them. This is the enforced rule order and the first thing to check when a policy is not doing what it looks like it should - Gateway stops at the first allow or block that matches, so a rule can be perfectly correct and never reached."
+  description = "Normalised policy names grouped by DNS, network and HTTP, each list in the order Gateway evaluates them. Gateway stops at the first allow or block that matches, so a correct rule can still never be reached."
   value       = module.gateway.policies_by_type
 }
 
 output "policy_precedence" {
-  description = "Precedence and type per normalised policy name. Precedence is per type, so a DNS and an HTTP policy sharing a number are not in conflict."
+  description = "Precedence and type per normalised policy name."
   value       = module.gateway.policy_precedence
 }
 
 output "policy_expressions" {
-  description = "The Cloudflare wirefilter expressions the selectors compiled into, per normalised policy name. Read this to confirm what a set of names turned into before trusting it, and to paste an expression into the Gateway dashboard's expression editor when reproducing a match."
+  description = "The Cloudflare wirefilter expressions the selectors compiled into, per normalised policy name, in the form the Gateway dashboard's expression editor accepts."
   value       = module.gateway.policy_expressions
 }
 
 output "policies_logging_dlp_payloads" {
-  description = "Normalised names of the policies with DLP payload logging turned on, which store the matched content itself in Gateway's logs. Empty is the expected state, and this output exists so that it can be checked rather than assumed."
+  description = "Normalised names of the policies with DLP payload logging turned on, which store the matched content itself in Gateway's logs. Empty is the expected state."
   value       = module.gateway.policies_logging_dlp_payloads
 }
 
 output "resolved_category_count" {
-  description = "How many Cloudflare content and security categories this account's catalogue offers. A sudden change between runs means Cloudflare has added or renamed categories, which is worth knowing before a category name stops resolving."
+  description = "How many Cloudflare content and security categories this account's catalogue offers. A change between runs means Cloudflare has added or renamed categories."
   value       = length(local.category_ids_by_name)
 }
 
 output "resolved_application_count" {
-  description = "How many Gateway applications (not application types) this account's catalogue offers. Same reason as resolved_category_count: the catalogue is Cloudflare's, and it moves."
+  description = "How many Gateway applications (not application types) this account's catalogue offers."
   value       = local.application_name_count
 }
 
@@ -44,17 +44,17 @@ output "inspection_certificate_id" {
 }
 
 output "inspection_certificate_binding_status" {
-  description = "Deployment state of the inspection CA at Cloudflare's edge. Activation is asynchronous, so a run can end at pending_deployment; available is the state in which Gateway can decrypt with it, and it is worth reading before enabling tls_decrypt in the next change."
+  description = "Deployment state of the inspection CA at Cloudflare's edge. Activation is asynchronous, so a run can end at pending_deployment; Gateway can only decrypt with it once it is available, so check this before enabling tls_decrypt."
   value       = module.gateway.inspection_certificate_binding_status
 }
 
 output "inspection_certificate_pem" {
-  description = "The inspection CA in PEM form - the public root every device on WARP has to trust before inspection is turned on. Hand it to whatever distributes certificates to the estate. No private key is involved: this is what Gateway presents to every client."
+  description = "The inspection CA in PEM form - the public root every device on WARP has to trust before inspection is turned on. Contains no private key."
   value       = module.gateway.inspection_certificate_pem
 }
 
 output "inspection_certificate_expires_on" {
-  description = "When the inspection CA expires. Expiry with inspection on is every HTTPS request failing across the estate, and the replacement root has to reach devices before that date rather than after it."
+  description = "When the inspection CA expires. With inspection on, expiry fails every HTTPS request; the replacement root has to reach devices before this date."
   value       = module.gateway.inspection_certificate_expires_on
 }
 
@@ -71,7 +71,7 @@ output "lists" {
 }
 
 output "dlp_profile_ids" {
-  description = "DLP profile UUID per gateway_dlp_profiles key. What a Gateway log line or an out-of-band API call names, and what another account tree or a dashboard-built policy would have to copy."
+  description = "DLP profile UUID per gateway_dlp_profiles key."
   value       = { for key, profile in module.dlp_profile : key => profile.id }
 }
 

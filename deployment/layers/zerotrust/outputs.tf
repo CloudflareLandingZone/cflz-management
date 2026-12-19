@@ -1,5 +1,5 @@
 output "team_domain" {
-  description = "The account's Zero Trust team domain, for example acme.cloudflareaccess.com. Every Access login page and every WARP enrolment uses it."
+  description = "The account's Zero Trust team domain, for example yourorg.cloudflareaccess.com. Every Access login page and every WARP enrolment uses it."
   value       = module.zerotrust.auth_domain
 }
 
@@ -34,6 +34,6 @@ output "service_token_expires_at" {
 }
 
 output "access_applications" {
-  description = "Access application ID, AUD tag and primary domain, keyed by normalised application name. The AUD is what an origin validates the Cf-Access-Jwt-Assertion header against, which is how the origin stops accepting requests that did not come through Access."
+  description = "Access application ID, AUD tag and primary domain, keyed by normalised application name. An origin validates the Cf-Access-Jwt-Assertion header against the AUD to reject requests that bypassed Access."
   value       = module.zerotrust.access_applications
 }

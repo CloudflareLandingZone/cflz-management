@@ -1,7 +1,6 @@
 # Joins the zone inventory to its certificate configuration, applies the
 # platform defaults, hands each zone only the custom certificate material its
-# own entries name, and derives the preflight assertions - so certificates.tf
-# reads as a plain module call.
+# own entries name, and derives the preflight assertions.
 
 locals {
   # var.custom_certificates is sensitive, so only its KEYS are ever unmarked,

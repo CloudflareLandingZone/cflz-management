@@ -1,8 +1,5 @@
-# Gateway DNS locations, one module instance per site.
-#
-# DNS policies scope to a location by key, so the location lives beside them.
-# preflight.tf holds the one rule no single instance can see: an account has
-# one default location.
+# Gateway DNS locations, one module instance per site. preflight.tf enforces
+# at most one client_default location per account.
 module "dns_location" {
   source  = "CloudflareLandingZone/lz-dns-location/cloudflare"
   version = "1.0.0"

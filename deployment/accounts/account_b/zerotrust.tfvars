@@ -1,7 +1,7 @@
 # Account: account_b - Zero Trust Access.
 #
-# A smaller example: one login method, one audience, one application. The team
-# name is left unset, so the layer adopts whatever team name the account already has rather than asserting one.
+# zero_trust_team_name is unset, so the layer adopts the account's existing
+# team name.
 
 identity_providers = {
   entra_id = {

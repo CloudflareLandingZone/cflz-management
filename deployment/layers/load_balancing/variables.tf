@@ -1,10 +1,9 @@
-# Load_balancing - inputs.
+# Health monitors, origin pools and load balancers. Runs after the zones layer, with its own state.
 #
-# Health monitors, origin pools and load balancers. Runs after zones and holds its own state, so an apply here can never propose destroying a zone.
-#
-# Config files:
-#   accounts/<account>/zones.tfvars          - the zone inventory, shared with every layer
-#   accounts/<account>/load_balancing.tfvars - load balancers, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it.
+#   zones.tfvars          - the zone inventory, shared with every layer
+#   load_balancing.tfvars - load balancers, consumed only here
 
 variable "cloudflare_account_id" {
   type        = string
@@ -26,12 +25,8 @@ variable "zones" {
     independent.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) The zone's Cloudflare rate plan. Unused by this
-                      layer, and declared only so that the shared inventory file
-                      can carry it for the zones and waf layers, which do gate on
-                      it. Terraform rejects a .tfvars attribute that the variable
-                      type does not declare, so omitting it here would break
-                      every layer's run rather than just this one's.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -60,8 +55,7 @@ variable "load_balancers" {
     - `pool_minimum_origins`    - (Optional) Minimum healthy origins. Cannot exceed the origin count.
     - `pool_notification_email` - (Optional) Address notified on pool health changes.
     - `health_check`            - (Optional) Monitor settings. Any field left unset falls back
-                                  to `var.default_health_check`, so the fleet policy can be
-                                  changed in one place.
+                                  to `var.default_health_check`.
   EOT
   type = map(object({
     zone_key    = string
@@ -110,8 +104,7 @@ variable "load_balancers" {
 variable "default_health_check" {
   description = <<-EOT
     Fleet-wide health check policy. Supplies any `health_check` field a load
-    balancer leaves unset, so the monitoring posture can be changed once rather
-    than per load balancer.
+    balancer leaves unset.
   EOT
   type = object({
     type           = optional(string, "https")

@@ -1,8 +1,8 @@
-# Drift detection - a read-only plan of every account and layer, every night,
+# Drift detection - a read-only plan of every account, scope and layer, every night,
 # reported as one rolling GitHub issue.
 #
-# The plan is the same one terraform-plan.yml runs: the `<account>-plan`
-# environment and its read-only token. Nothing here can change Cloudflare or
+# The plan is the same one terraform-plan.yml runs: the `<account>-plan` or
+# `<account>-<env>-plan` environment and its read-only token. Nothing here can change Cloudflare or
 # state. The report job holds no Cloudflare credential at all, only a
 # GITHUB_TOKEN that can write issues. See .github/workflows/README.md.
 
@@ -16,6 +16,11 @@ on:
     inputs:
       account:
         description: 'Account directory name, or "all". A narrowed run reports to the run summary only and leaves the issue alone.'
+        required: false
+        default: 'all'
+        type: string
+      environment:
+        description: 'Environment folder name, "platform", or "all". A narrowed run reports to the run summary only and leaves the issue alone.'
         required: false
         default: 'all'
         type: string
@@ -41,7 +46,7 @@ jobs:
     # template itself and a new copy still being set up. With no state backend
     # there is nothing to plan, so the nightly run stays quiet rather than
     # failing every night. A manual run is never skipped.
-    if: github.event_name != 'schedule' || vars.TF_BACKEND_BUCKET != ''
+    if: github.event_name != 'schedule' || vars.TF_BACKEND_BUCKET != '' || vars.TF_BACKEND_BUCKET_PREFIX != ''
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -59,12 +64,23 @@ jobs:
           FORCE_ALL: 'true'
           # A scheduled run has no inputs, so these fall back to 'all'.
           ONLY_ACCOUNT: ${{ inputs.account || 'all' }}
+          ONLY_SCOPE: ${{ inputs.environment || 'all' }}
           ONLY_LAYER: ${{ inputs.layer || 'all' }}
         run: bash .github/scripts/tf-matrix.sh
 
+      # In a job with no environment on purpose: the only R2 key visible here is
+      # a repository- or organisation-level one, which must not exist once each
+      # scope has its own state bucket and keys.
+      - name: Check the state backend configuration
+        env:
+          TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+          TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
+          REPO_LEVEL_R2_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' || secrets.R2_SECRET_ACCESS_KEY != '' }}
+        run: bash .github/scripts/tf-state-bucket.sh check
+
   # A zone-reading layer whose zone does not exist yet fails to plan, as in
   # terraform-plan.yml. Overnight that means a zone merged but never applied,
-  # which the report lists under "could not check" - itself worth knowing.
+  # which the report lists under "could not check".
   plan:
     name: plan
     needs: discover
@@ -79,15 +95,16 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: plan
-      environment: ${{ matrix.account }}-plan
+      environment: ${{ matrix.target }}-plan
       # Kept so whoever picks up the issue can read the attribute-level diff.
       # Shorter than terraform-plan.yml's 5 days because a fresh one lands every
       # night, and a plan file holds zone IDs, record contents and expressions.
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
       plan_retention_days: 3
-      drift_artifact: drift-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}
+      drift_artifact: drift-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}
     secrets: inherit
 
   report:
@@ -123,7 +140,7 @@ jobs:
           RESULTS_DIR: drift-results
           # Only a full run may open or close the issue. A run narrowed to one
           # pair cannot tell that the rest are clean.
-          MANAGE_ISSUE: ${{ (inputs.account || 'all') == 'all' && (inputs.layer || 'all') == 'all' }}
+          MANAGE_ISSUE: ${{ (inputs.account || 'all') == 'all' && (inputs.environment || 'all') == 'all' && (inputs.layer || 'all') == 'all' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           DRIFT_ISSUE_ASSIGNEES: ${{ vars.DRIFT_ISSUE_ASSIGNEES }}
           DRIFT_ISSUE_MENTION: ${{ vars.DRIFT_ISSUE_MENTION }}

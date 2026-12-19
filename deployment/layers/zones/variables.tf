@@ -3,15 +3,16 @@
 # This layer owns zone identity: the zone itself, its baseline settings, and its
 # DNS records. It runs first, and nothing else may destroy a zone.
 #
-# Two config files feed it:
-#   accounts/<account>/zones.tfvars - the zone inventory, shared with every layer
-#   accounts/<account>/dns.tfvars   - zone configuration, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars     - the account ID, shared with every layer
+#   zones.tfvars       - the zone inventory, shared with every layer
+#   zone_config.tfvars - zone configuration, consumed only here
+#   tags.tfvars        - resource tags, shared with every layer that tags
 #
-# The inventory is deliberately separate and minimal. Later layers need to know
-# that key "primary" means "example.com" so they can resolve it to a zone ID, but
-# they have no business seeing DNS records. Keeping identity in its own file means
-# the same file can be passed to every layer without each one having to declare
-# the full zone schema.
+# zones.tfvars holds zone identity only, so every layer can take it without
+# declaring the full zone schema.
 variable "cloudflare_account_id" {
   type        = string
   description = <<-EOT
@@ -28,26 +29,21 @@ variable "cloudflare_account_id" {
 
 variable "zones" {
   description = <<-EOT
-    Zone inventory: the logical key => domain name mapping for this account.
-    Shared verbatim with layers waf and load_balancing, which resolve the
-    key to a zone ID.
+    Zone inventory: the logical key => domain name mapping for this folder
+    (the account folder or one environment). Shared verbatim with every layer
+    that resolves a zone key to a zone ID.
 
     The key is permanent identity. Renaming it destroys and recreates the zone,
     which takes every DNS record with it.
 
     - `domain_name` - The apex domain (e.g. example.com). An IDN goes in its
-                      Unicode form (e.g. café-example.fr), never punycode:
+                      Unicode form (e.g. café.example), never punycode:
                       Cloudflare returns the Unicode name, so a punycode value
                       shows drift on every plan and forces the zone - and its
-                      DNS records - to be replaced. The key may keep a
-                      punycode-derived spelling; only the value has to change.
+                      DNS records - to be replaced.
     - `zone_tier`   - (Optional) The zone's Cloudflare rate plan. Defaults to
-                      var.default_zone_tier.
-
-    zone_tier lives in the inventory rather than in dns.tfvars because the waf
-    layer needs it too: bot traffic rules are plan-gated, and that layer never
-    sees zone configuration. Every layer that consumes this file accepts the
-    attribute, so adding it here does not break the others.
+                      var.default_zone_tier. Kept in the inventory because the
+                      waf layer gates bot traffic rules on it too.
   EOT
   type = map(object({
     domain_name = string
@@ -213,10 +209,9 @@ variable "default_dnssec" {
   description = <<-EOT
     Whether DNSSEC is on for any zone that does not set `dnssec` itself.
 
-    Off by default because it cannot be assumed fleet-wide: partial and
-    internal zones cannot be signed by Cloudflare, and a zone only benefits once
-    its registrar publishes the DS record, which not every registrar or TLD
-    supports. Turn it on per zone in zone_config instead.
+    Partial and internal zones cannot be signed, and signing only takes effect
+    once the registrar publishes the DS record, which not every registrar or
+    TLD supports. Turn it on per zone in zone_config.
 
     Off means unmanaged, not disabled: a zone left at false gets no DNSSEC
     resource, so DNSSEC switched on outside Terraform is left alone.
@@ -272,18 +267,15 @@ variable "manage_zone_subscriptions" {
     Whether Terraform owns each zone's rate plan, for zones that do not override
     it with `manage_subscription`.
 
-    OFF BY DEFAULT, AND THAT IS DELIBERATE. Turning it on means `terraform
-    apply` moves every zone onto its `zone_tier`, so a typo in the inventory
-    becomes a billing event, and a downgrade strips features - WAF rule
-    allowances, Bot Management, rate limiting - from a live production zone in
-    the same apply.
+    When on, `terraform apply` moves every zone onto its `zone_tier`: a typo in
+    the inventory becomes a billing event, and a downgrade strips features -
+    WAF rule allowances, Bot Management, rate limiting - from a live zone in the
+    same apply.
 
-    It also widens this layer's API token from Zone/DNS/Zone Settings to include
-    Billing Read and Billing Write. Prefer running that as a separate, deliberate
-    change with its own token rather than leaving it enabled on the pipeline
-    token used for routine DNS work.
+    Needs Billing Read and Billing Write on this layer's API token. Use a
+    separate token for that run rather than the routine pipeline token.
 
-    With this off, `zone_tier` still gates features - it just describes the plan
+    With this off, `zone_tier` still gates features - it describes the plan
     each zone is already on.
   EOT
 }
@@ -323,11 +315,9 @@ variable "default_bot_management" {
     Null - the default - means this layer creates no bot management resource and
     leaves whatever is on each zone alone.
 
-    A fleet default here is only safe if every zone in the account is on a tier
-    that supports the fields it sets, because the gating is per zone. Setting
-    sbfm_* fleet-wide across a mix of Free and Pro zones fails the plan on the
-    Free ones, which is the intended behaviour but is worth knowing before you
-    set it.
+    Tier gating is per zone, so a fleet default may only set fields every
+    zone's tier supports: sbfm_* across a mix of Free and Pro zones fails the
+    plan on the Free ones.
 
     See the lz-zone-rules module's variables.tf
     (https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-zone-rules)
@@ -336,14 +326,13 @@ variable "default_bot_management" {
 }
 
 # -----------------------------------------------------------------------------
-# Resource tags (accounts/<account>/tags.tfvars)
+# Resource tags (tags.tfvars)
 # -----------------------------------------------------------------------------
 variable "resource_tags" {
   description = <<-EOT
     Cloudflare resource tags. The same file reaches every layer that tags - zones,
     zerotrust, r2, workers and d1 - and each reads `defaults`, `allowed_values`
-    and its own section, ignoring the rest. Declared in full everywhere because
-    Terraform rejects a .tfvars attribute the type does not declare.
+    and its own section, ignoring the rest.
 
     - `defaults`       - (Optional) Tags for every resource of every type.
     - `allowed_values` - (Optional) Tag key => the only values it may take, so

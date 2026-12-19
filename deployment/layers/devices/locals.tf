@@ -1,10 +1,9 @@
 # Applies the platform baseline - client lock-down defaults, the baseline split
 # tunnel exclusions and fallback domains - and derives the preflight
-# assertions, so that devices.tf reads as a plain module call.
+# assertions.
 #
 # Shape and per-profile validity (a CIDR that is not one, an include list with
-# nothing in it, two profiles on one precedence) are the module's checks, so
-# they hold for any consumer of it. What is here is this platform's policy.
+# nothing in it, two profiles on one precedence) are checked by the module.
 
 locals {
   # A profile's split tunnel, with the baseline prepended in exclude mode. An

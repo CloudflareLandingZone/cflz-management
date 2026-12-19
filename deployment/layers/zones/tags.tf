@@ -3,8 +3,8 @@
 # The provider has no tagging resource yet, so nothing here calls the Tagging
 # API. This resolves each zone's complete tag set from var.resource_tags and
 # outputs it with the zone ID; .github/scripts/resource-tags.sh applies it after
-# the apply, from a job holding a token of its own. The precedence rules are in
-# accounts/<account>/tags.tfvars.
+# the apply, from a job holding a token of its own. The precedence rules are at
+# the top of each folder's tags.tfvars.
 #
 # When the provider ships a tagging resource, for_each it over
 # local.zone_resource_tags here and retire the script.
@@ -30,8 +30,8 @@ locals {
     }
   }
 
-  # Preflight checks here. The shared settings and this layer's own section
-  # only - another layer's section is that layer's to report.
+  # Sections preflight validates: the shared settings and this layer's own
+  # section only.
   resource_tag_sources = merge(
     { "resource_tags.defaults" = var.resource_tags.defaults },
     { "resource_tags.zones.defaults" = var.resource_tags.zones.defaults },

@@ -4,10 +4,12 @@
 # their retention rules, and the hostnames they are served from. Holds its own
 # state, so an apply here can never propose destroying a zone.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars   - the zone inventory, shared with every layer
-#   accounts/<account>/r2.tfvars      - the buckets, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   zones.tfvars   - the zone inventory, shared with every layer
+#   r2.tfvars      - the buckets, consumed only here
 
 variable "cloudflare_account_id" {
   type        = string
@@ -30,12 +32,8 @@ variable "zones" {
     domains costs no API call here.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) The zone's Cloudflare rate plan. Unused by this
-                      layer, and declared only so that the shared inventory file
-                      can carry it for the zones and waf layers, which do gate on
-                      it. Terraform rejects a .tfvars attribute that the variable
-                      type does not declare, so omitting it here would break
-                      every layer's run rather than just this one's.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -167,11 +165,9 @@ variable "default_bucket_location" {
     Placement hint given to any bucket that names none. Null lets Cloudflare
     place each bucket automatically, near its first write.
 
-    Set it - "weur" for a UK or European estate, say - where the fleet should
-    land in one region by default rather than wherever the first upload happened
-    to come from. It is a hint, not a guarantee, and it is honoured only when a
-    bucket is first created; use `default_jurisdiction` for a regulatory
-    requirement.
+    Set it (e.g. "weur") to land the fleet in one region. A hint, not a
+    guarantee, honoured only when a bucket is first created; use
+    `default_jurisdiction` for a regulatory requirement.
   EOT
 
   validation {
@@ -186,10 +182,9 @@ variable "default_storage_class" {
   description = <<-EOT
     Storage class newly uploaded objects land in, for any bucket that names none.
 
-    Standard is the right default: InfrequentAccess is cheaper per byte stored,
-    dearer per byte read, and carries a minimum billable storage duration, so a
-    bucket whose objects turn over quickly costs more in it. Move objects across
-    with a lifecycle rule once they have stopped being read.
+    InfrequentAccess is cheaper to store, dearer to read, and has a minimum
+    billable storage duration. Move objects into it with a lifecycle rule once
+    they stop being read.
   EOT
 
   validation {
@@ -222,9 +217,7 @@ variable "default_custom_domain_min_tls" {
   description = <<-EOT
     Minimum TLS version accepted by any custom domain that names none.
 
-    Cloudflare's own default is 1.0. 1.2 is the floor every current compliance
-    regime asks for, and the reason the fleet policy lives here rather than being
-    retyped per bucket.
+    Cloudflare's own default is 1.0.
   EOT
 
   validation {
@@ -238,14 +231,9 @@ variable "default_lifecycle_rules" {
     Lifecycle policy applied to any bucket that declares no `lifecycle_rules` at
     all. A bucket that sets `lifecycle_rules = []` opts out and gets none.
 
-    The shipped baseline aborts incomplete multipart uploads after seven days.
-    That is the one rule worth having everywhere: a failed or abandoned upload
-    leaves parts that bill like stored objects, do not appear in a bucket
-    listing, and are never cleaned up otherwise. It deletes nothing an
-    application successfully wrote.
-
-    Deliberately no default expiry rule. Anything that deletes real objects is a
-    per-bucket decision, on a pull request that says which data and why.
+    The shipped baseline aborts incomplete multipart uploads after seven days:
+    abandoned parts bill like stored objects, do not appear in a bucket listing,
+    and are never cleaned up otherwise. Object expiry is left to each bucket.
   EOT
   type = list(object({
     id      = string
@@ -270,13 +258,12 @@ variable "allow_public_r2_dev_domains" {
     Whether a bucket may switch on its `pub-<hash>.r2.dev` URL.
 
     That URL serves every object in the bucket to anyone, with no
-    authentication, no caching and no way to brand or restrict it. Cloudflare
-    positions it as a development convenience, and it is one dashboard toggle
-    away from any bucket.
+    authentication, caching or access control; Cloudflare intends it for
+    development.
 
-    Left false, a bucket asking for it fails the plan naming the bucket. Serving
-    objects publicly for real belongs on a `custom_domains` entry, where the
-    hostname sits in a zone you own and inherits its cache, WAF and TLS posture.
+    Left false, a bucket asking for it fails the plan naming the bucket. Serve
+    objects publicly through a `custom_domains` entry instead, which inherits the
+    zone's cache, WAF and TLS settings.
   EOT
 }
 
@@ -287,13 +274,9 @@ variable "allow_wildcard_cors_origins" {
     Whether a CORS rule may set `allowed_origins = ["*"]`.
 
     A wildcard origin lets any site on the internet read the bucket from a
-    visitor's browser, using that visitor's network position. On a public bucket
-    it is merely redundant; on a bucket reachable from inside a network it is the
-    difference between "private" and "readable by any page a member of staff
-    opens".
+    visitor's browser, using that visitor's network position.
 
-    Left false, a wildcard fails the plan naming the bucket and the rule. Listing
-    the origins that actually need access is nearly always the answer.
+    Left false, a wildcard fails the plan naming the bucket and the rule.
   EOT
 }
 
@@ -304,23 +287,20 @@ variable "allow_bucket_wide_object_expiry" {
     Whether a lifecycle rule that deletes objects may use an empty prefix.
 
     An empty prefix means the whole bucket, so such a rule is a scheduled,
-    unrecoverable deletion of everything in it - R2 has no versioning to undo it
-    with. That is occasionally exactly what is wanted, for a scratch or cache
-    bucket, and is otherwise a typo in the `prefix` field.
+    unrecoverable deletion of everything in it (R2 has no versioning). Set true
+    only for scratch or cache buckets.
 
-    Left false, the plan fails naming the bucket and the rule. Aborting
-    incomplete multipart uploads is not affected: it reclaims storage behind
-    uploads that never completed and destroys nothing an application wrote.
+    Left false, the plan fails naming the bucket and the rule. Rules that only
+    abort incomplete multipart uploads are not affected.
   EOT
 }
 
-# Resource tags (accounts/<account>/tags.tfvars)
+# Resource tags (tags.tfvars)
 variable "resource_tags" {
   description = <<-EOT
     Cloudflare resource tags. The same file reaches every layer that tags - zones,
     zerotrust, r2, workers and d1 - and each reads `defaults`, `allowed_values`
-    and its own section, ignoring the rest. Declared in full everywhere because
-    Terraform rejects a .tfvars attribute the type does not declare.
+    and its own section, ignoring the rest.
 
     - `defaults`       - (Optional) Tags for every resource of every type.
     - `allowed_values` - (Optional) Tag key => the only values it may take, so

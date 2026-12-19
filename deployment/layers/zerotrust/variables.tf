@@ -1,8 +1,10 @@
 # Layer zerotrust - inputs.
 #
-# Two config sources feed it:
 #   accounts/<account>/account.tfvars     the account ID
-#   accounts/<account>/zerotrust.tfvars   everything below except the secrets
+#   accounts/<account>/zerotrust.tfvars   organization and Access settings
+#   accounts/<account>/tags.tfvars        resource_tags
+#   defaults.auto.tfvars                  platform defaults
+#   pipeline (TF_VAR_)                    identity_provider_secrets
 
 variable "cloudflare_account_id" {
   type        = string
@@ -22,23 +24,18 @@ variable "zero_trust_team_name" {
   type        = string
   default     = null
   description = <<-EOT
-    The account's Zero Trust team name - the "acme" in
-    acme.cloudflareaccess.com. It is the address of every Access login page and
+    The account's Zero Trust team name - the "yourorg" in
+    yourorg.cloudflareaccess.com. It is the address of every Access login page and
     the value WARP clients enrol against.
 
-    Leave it null and the layer adopts whatever team name the account already
-    has, which is the right answer for an account somebody set up in the
-    dashboard: Terraform takes over the organization without renaming it.
+    Null adopts whatever team name the account already has, without renaming it.
 
-    Set it and the layer asserts the account's team name matches. Changing it on
-    an account that already has a different one is refused unless
-    allow_team_name_change is set, because a rename breaks every Access URL,
-    every enrolled device and every bookmark at once, and releases the old name
-    for anybody else to claim.
+    Set, it must match the account's existing team name unless
+    allow_team_name_change is true: a rename breaks every Access URL and enrolled
+    device, and releases the old name for anybody else to claim.
 
-    An account that has never enabled Zero Trust has no team name at all, and
-    Terraform cannot pick one for it - the provider updates the organization
-    rather than creating it. The plan says so, and says what to do about it.
+    Terraform cannot create a team name for an account that has never enabled
+    Zero Trust; the plan fails with instructions.
   EOT
 
   validation {
@@ -72,11 +69,10 @@ variable "identity_providers" {
                       `support_groups = true` if any rule is going to match on an
                       Entra group. `conditional_access_enabled = true` additionally
                       pulls through Conditional Access authentication contexts.
-                      There is NO client_secret field here on purpose - see
-                      var.identity_provider_secrets.
-    - `scim_config` - (Optional) SCIM provisioning. `user_deprovision` and
-                      `seat_deprovision` are the point of it: somebody disabled in
-                      Entra loses Cloudflare access without a Terraform run.
+                      No client_secret field - see var.identity_provider_secrets.
+    - `scim_config` - (Optional) SCIM provisioning. With `user_deprovision` and
+                      `seat_deprovision`, somebody disabled in Entra loses
+                      Cloudflare access without a Terraform run.
 
     Deleting an entry removes the login method, and anybody who could only
     authenticate that way loses access on the next apply.
@@ -131,29 +127,22 @@ variable "identity_provider_secrets" {
   default     = {}
   sensitive   = true
   description = <<-EOT
-    OAuth client secrets, keyed by the same key as var.identity_providers. The
-    Entra ID app registration's client secret goes here, and nowhere else.
+    OAuth client secrets, keyed by the same key as var.identity_providers, for
+    example the Entra ID app registration's client secret.
 
-    THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
+    NEVER SET FROM A FILE. The pipeline supplies it as
     TF_VAR_identity_provider_secrets, mapped in _terraform-run.yml from the
-    <account>-plan environment's secrets - the plan environment, not the apply
-    one, because apply runs a saved plan file and never re-reads TF_VAR_:
+    <account>-plan environment's secrets (plan, not apply: apply runs the saved
+    plan file and never re-reads TF_VAR_):
 
       TF_VAR_identity_provider_secrets={"entra_id":"<the secret>"}
 
-    Two things follow from that, and neither is optional reading.
+    Account tfvars are not git-ignored, so a secret written there gets
+    committed. CI's grep for credential-shaped strings is only a backstop.
 
-    A secret written into a .tfvars is committed the moment somebody runs
-    `git add .`, and .gitignore will not save you: accounts/*/*.tfvars is
-    explicitly un-ignored so account trees can be committed. CI greps committed
-    tfvars for credential-shaped strings, but that is a backstop, not a control.
-
-    The value reaches Terraform state in plain text regardless of how it is
-    supplied, because Cloudflare stores it and Terraform records what it sent.
-    State is therefore a credential store: it lives in R2 behind keys held in
-    GitHub Environments, it is never committed, and a plan file is as sensitive
-    as it is. Rotating the Entra secret means rotating it in Entra, updating the
-    environment secret and re-applying - not editing a file.
+    The value is stored in state in plain text, so state and saved plan files
+    are credentials. To rotate, change the secret at the identity provider and
+    in the environment secret, then re-apply.
   EOT
 }
 
@@ -193,29 +182,23 @@ variable "service_tokens" {
 }
 
 variable "access_groups" {
-  # `any` on purpose. The type is declared in modules/schema/variables.tf, and
-  # every entry is converted, defaulted and validated against it there - one
-  # module call later than usual, by the same rules.
-  #
-  # Terraform has no type aliases. Declared here, the rule set object would be
-  # written out three times in this variable and three more in access_policies,
-  # and the six copies have to be kept identical by hand. Loosening only the
-  # rule sets (`include = any`) does not work: a map needs one element type, so
-  # two groups setting different rule attributes fail with "cannot find a common
-  # base type for all elements".
+  # `any` because Terraform has no type aliases: declared here, the rule set
+  # object would be written six times across this variable and access_policies.
+  # `include = any` alone fails, since two groups setting different rule
+  # attributes have no common map element type. modules/schema/variables.tf
+  # declares the type and converts, defaults and validates every entry.
   type        = any
   default     = {}
   description = <<-EOT
-    Reusable audiences, keyed by a logical key. A group answers "who counts as an
-    administrator" once, and every policy that needs the same answer references
-    it instead of restating it.
+    Reusable audiences, keyed by a logical key. Policies reference a group
+    instead of restating its rules.
 
     The key is a handle. The `name` is identity: renaming it destroys and
     recreates the group.
 
     - `name`       - Display name in the Zero Trust dashboard.
     - `is_default` - (Optional) Attach this group to every Access application
-                     created afterwards. Off unless you mean it.
+                     created afterwards.
     - `include`    - Match any one of these and the group matches. Required.
     - `exclude`    - (Optional) Match any one of these and the group does not match,
                      whatever include said. Exclude beats include.
@@ -265,14 +248,13 @@ variable "access_groups" {
     resolved against var.identity_providers, or identity_provider_id for one
     managed elsewhere. Exactly one of the two.
 
-    group_keys is rejected here. A group nesting another group this layer also
-    creates is a Terraform dependency cycle rather than a configuration error,
-    and the message would be unreadable. Nest an externally managed group with
+    group_keys is rejected here: nesting a group this layer also creates is a
+    Terraform dependency cycle. Nest an externally managed group with
     group_ids, or merge the two rule sets.
 
     This variable is typed `any`; the exact type, defaults included, is
     var.access_groups and var.rule_sets in modules/schema/variables.tf, and so
-    are the validation rules. The comment above `type` says why.
+    are the validation rules.
   EOT
 }
 
@@ -283,9 +265,7 @@ variable "access_policies" {
   default     = {}
   description = <<-EOT
     Reusable Access policies, keyed by a logical key. A policy is a decision plus
-    the rules it rests on; applications attach policies by key, so the same
-    "Platform engineers on a managed device" policy can protect twenty
-    applications without being restated.
+    the rules it rests on; applications attach policies by key.
 
     The key is a handle. The `name` is identity: renaming destroys and recreates
     the policy.
@@ -407,8 +387,7 @@ variable "access_applications" {
     - `custom_deny_url`             - (Optional) Where they are sent instead.
     - `skip_interstitial`           - (Optional) Drop the redirect notice. Useful for APIs.
     - `service_auth_401_redirect`   - (Optional) Answer 401 rather than serving a login page.
-                                      Turn it on for anything a machine calls, so a failure
-                                      is a failure rather than a page of HTML.
+                                      Turn it on for anything a machine calls.
     - `options_preflight_bypass`    - (Optional) Let CORS preflights through unauthenticated.
     - `allow_authenticate_via_warp` - (Optional) Accept WARP device identity instead of a
                                       browser login.
@@ -422,14 +401,10 @@ variable "access_applications" {
     restriction as login_method_keys in a policy, which is enforced rather than
     merely displayed and copes with an ID that is not known yet.
 
-    Cloudflare's `destinations` field replaced the deprecated
-    `self_hosted_domains`, which was supported only until 21 November 2025, and
-    it is the COMPLETE set of what Access secures for an application - the API's
-    own words are "if destinations are provided, then self_hosted_domains will be
-    ignored". `domain` is only the primary hostname shown in the App Launcher, so
-    the layer prepends it to the list rather than leaving it out. An application
-    whose destinations omitted its own hostname would look protected in the
-    dashboard and would not be.
+    Cloudflare's `destinations` is the COMPLETE set of what Access secures for an
+    application; `domain` is only the primary hostname shown in the App Launcher.
+    The layer prepends `domain` to the destinations, since an application whose
+    destinations omit its own hostname looks protected in the dashboard and is not.
   EOT
   type = map(object({
     name   = string
@@ -491,7 +466,7 @@ variable "access_applications" {
     condition = alltrue([
       for application in var.access_applications : length(application.policy_keys) + length(application.policy_ids) > 0
     ])
-    error_message = "Each access_applications entry must attach at least one policy through policy_keys or policy_ids. An application with no policies is protected from everybody, including the people it was created for."
+    error_message = "Each access_applications entry must attach at least one policy through policy_keys or policy_ids; with none, it admits nobody."
   }
 }
 
@@ -503,10 +478,6 @@ variable "default_session_duration" {
     How long an Access session lasts before the user authenticates again, for any
     application and policy that sets none of its own. Applied to the Zero Trust
     organization.
-
-    A long session is convenient and is also how a laptop left in a taxi stays
-    signed in. Shorten it for an account whose applications are sensitive rather
-    than lengthening it for one whose users complain.
   EOT
 
   validation {
@@ -518,7 +489,7 @@ variable "default_session_duration" {
 variable "default_warp_auth_session_duration" {
   type        = string
   default     = "24h"
-  description = "How long a WARP authentication session lasts before the device re-authenticates. Same trade-off as default_session_duration, applied to enrolled devices."
+  description = "How long a WARP authentication session lasts before the device re-authenticates."
 
   validation {
     condition     = can(regex("^([0-9]+(ns|us|ms|s|m|h))+$", var.default_warp_auth_session_duration))
@@ -531,12 +502,7 @@ variable "default_service_token_duration" {
   default     = "8760h"
   description = <<-EOT
     Validity given to a service token that names no duration of its own. A year
-    by default, which is short enough to force a rotation into somebody's plan
-    and long enough not to break a system nobody is watching.
-
-    Cloudflare also accepts "forever". A credential nobody is ever obliged to
-    rotate is one that outlives the person who created it, so setting that here
-    is a decision for a pull request rather than a convenience.
+    by default. Cloudflare also accepts "forever", for a token that never expires.
   EOT
 
   validation {
@@ -548,7 +514,7 @@ variable "default_service_token_duration" {
 variable "user_seat_expiration_inactive_time" {
   type        = string
   default     = "730h"
-  description = "How long a Zero Trust seat survives with no login before Cloudflare releases it. Cloudflare's minimum is 730h, about a month. It is the mechanism that stops a leaver holding a seat, and a licence, indefinitely."
+  description = "How long a Zero Trust seat survives with no login before Cloudflare releases it. Cloudflare's minimum is 730h, about a month."
 
   validation {
     condition     = can(regex("^([0-9]+(ns|us|ms|s|m|h))+$", var.user_seat_expiration_inactive_time))
@@ -561,16 +527,11 @@ variable "lock_dashboard_to_read_only" {
   default     = false
   description = <<-EOT
     Lock every Zero Trust setting in the Cloudflare dashboard to read-only, for
-    everybody, whatever role they hold.
+    everybody, whatever role they hold, so this repository is the only route to
+    an Access change.
 
-    Turning it on is what makes this repository the only route to an Access
-    change: a dashboard edit stops being possible rather than merely being
-    against policy, and drift stops appearing between applies. It is off by
-    default because an account still being built needs the dashboard, and
-    because switching it on while somebody is mid-migration is unkind.
-
-    Turn it on once the account is steady. Lifting it is a one-line change here
-    with a reason recorded in ui_read_only_toggle_reason.
+    Turn it on once the account is steady; an account still being built needs
+    the dashboard. When lifting it, record why in ui_read_only_toggle_reason.
   EOT
 }
 
@@ -583,13 +544,13 @@ variable "ui_read_only_toggle_reason" {
 variable "auto_redirect_to_identity" {
   type        = bool
   default     = false
-  description = "Skip the identity provider chooser and send users straight to the only provider that makes sense. Leave it off while more than one login method is in play, or people who need the other one cannot reach it."
+  description = "Skip the identity provider chooser and send users straight to the provider. Only for accounts with a single login method; with more, the others become unreachable."
 }
 
 variable "allow_authenticate_via_warp" {
   type        = bool
   default     = false
-  description = "Let a WARP-enrolled device satisfy authentication for any application, without a browser login. Convenient, and it makes device enrolment the thing protecting the application, so turn it on only where enrolment is itself controlled."
+  description = "Let a WARP-enrolled device satisfy authentication for any application, without a browser login. Device enrolment then becomes what protects the application, so turn it on only where enrolment is itself controlled."
 }
 
 variable "login_design" {
@@ -603,9 +564,7 @@ variable "login_design" {
   default     = null
   description = <<-EOT
     Branding for the Access login page: colours, header and footer text, and a
-    logo URL. Cosmetic, and worth setting - a login page that looks like the
-    organisation is one users are less likely to abandon, and easier to tell
-    apart from a phishing page.
+    logo URL.
   EOT
 }
 
@@ -616,11 +575,9 @@ variable "restricted_policy_decisions" {
     Policy decisions this layer refuses to create. The plan fails naming the
     policy and the decision.
 
-    "bypass" is restricted by default because it removes authentication
-    altogether from every application it is attached to. That is occasionally
-    the right answer - a health check endpoint, an ACME challenge path - and it
-    is never something that should arrive as a one-word edit to an account tree.
-    Allowing it means removing it from this list on a pull request that says why.
+    "bypass" is restricted by default because it removes authentication from
+    every application the policy is attached to. Allow it by removing it from
+    this list.
 
     Emptying the list disables the check.
   EOT
@@ -633,10 +590,6 @@ variable "allowed_email_domains" {
     Email domains an Access rule may admit, for example ["example.com"]. Matched
     case-insensitively against email_domains entries and against the part after
     the "@" in emails entries. Empty, the default, allows any domain.
-
-    Set it wherever Access should only ever admit staff of one organisation. It
-    turns a mistyped domain, or a personal address added in a hurry, into a
-    failed plan rather than a door nobody notices is open.
   EOT
 
   validation {
@@ -652,11 +605,9 @@ variable "allow_team_name_change" {
     Permit zero_trust_team_name to differ from the team name the account already
     has, which renames the team domain.
 
-    Off by default because a rename is not a rename to anybody using the
-    account. Every Access application URL changes, every enrolled WARP device
-    has to be re-enrolled, every bookmark and every documented link breaks, and
-    the old name is released for anybody else to register. Doing it deliberately
-    means setting this true, applying, and setting it back.
+    A rename changes every Access application URL, forces every WARP device to
+    re-enrol, and releases the old name for anybody else to register. To rename
+    deliberately, set this true, apply, and set it back.
   EOT
 }
 
@@ -665,8 +616,7 @@ variable "resource_tags" {
   description = <<-EOT
     Cloudflare resource tags. The same file reaches every layer that tags - zones,
     zerotrust, r2, workers and d1 - and each reads `defaults`, `allowed_values`
-    and its own section, ignoring the rest. Declared in full everywhere because
-    Terraform rejects a .tfvars attribute the type does not declare.
+    and its own section, ignoring the rest.
 
     - `defaults`       - (Optional) Tags for every resource of every type.
     - `allowed_values` - (Optional) Tag key => the only values it may take, so

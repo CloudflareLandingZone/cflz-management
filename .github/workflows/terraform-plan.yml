@@ -1,7 +1,8 @@
 # Plan - talks to Cloudflare, changes nothing.
 #
-# What it needs, per account, is a READ-ONLY Cloudflare token in the
-# `<account>-plan` environment. See .github/workflows/README.md.
+# What it needs is a READ-ONLY Cloudflare token in the `<account>-plan`
+# environment for the platform scope, and in `<account>-<env>-plan` for each
+# environment folder. See .github/workflows/README.md.
 
 name: Terraform Plan
 
@@ -10,6 +11,11 @@ on:
     inputs:
       account:
         description: 'Account directory name, or "all".'
+        required: false
+        default: 'all'
+        type: string
+      environment:
+        description: 'Environment folder name (prod, dev, ...), "platform" for the account folders themselves, or "all".'
         required: false
         default: 'all'
         type: string
@@ -22,13 +28,15 @@ on:
 permissions:
   contents: read
 
+# Keyed on the narrowing too: re-dispatching the same plan replaces the one in
+# flight, but a dev plan must not cancel a prod plan dispatched a minute earlier.
 concurrency:
-  group: tf-plan-${{ github.ref }}
+  group: tf-plan-${{ github.ref }}-${{ inputs.account || 'all' }}-${{ inputs.environment || 'all' }}-${{ inputs.layer || 'all' }}
   cancel-in-progress: true
 
 jobs:
   discover:
-    name: select affected pairs
+    name: select runs
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
@@ -42,20 +50,30 @@ jobs:
         id: select
         env:
           # A manual run has no meaningful base to diff against, so it plans every
-          # pair the `account` / `layer` narrowing allows. Narrow it, or this is
-          # the whole fleet.
+          # run the `account` / `environment` / `layer` narrowing allows. Narrow
+          # it, or this is the whole fleet.
           BASE_SHA: ''
           HEAD_SHA: ${{ github.sha }}
           FORCE_ALL: 'true'
           ONLY_ACCOUNT: ${{ inputs.account || 'all' }}
+          ONLY_SCOPE: ${{ inputs.environment || 'all' }}
           ONLY_LAYER: ${{ inputs.layer || 'all' }}
         run: bash .github/scripts/tf-matrix.sh
 
-  # Planning a layer that depends on a zone which does not exist at Cloudflare yet
-  # fails, because layers resolve zones through data "cloudflare_zone" rather than
-  # each other's state (deployment/README.md). So a preview of a brand new zone
-  # plus its waf / load_balancing / r2 config can only cover the zones layer until
-  # the zone has actually been applied. Not a pipeline bug.
+      # In a job with no environment on purpose: the only R2 key visible here is
+      # a repository- or organisation-level one, which must not exist once each
+      # scope has its own state bucket and keys.
+      - name: Check the state backend configuration
+        env:
+          TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+          TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
+          REPO_LEVEL_R2_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' || secrets.R2_SECRET_ACCESS_KEY != '' }}
+        run: bash .github/scripts/tf-state-bucket.sh check
+
+  # A layer that reads a zone not yet created at Cloudflare fails to plan:
+  # layers resolve zones through data "cloudflare_zone", not each other's state
+  # (deployment/README.md). Until a new zone is applied, only its zones layer
+  # can be previewed.
   plan:
     name: plan
     needs: discover
@@ -67,11 +85,12 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: plan
-      environment: ${{ matrix.account }}-plan
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
-      # Nothing to comment on - this workflow no longer runs on pull requests.
+      environment: ${{ matrix.target }}-plan
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # This workflow does not run on pull requests.
       comment_on_pr: false
     secrets: inherit
 
@@ -94,6 +113,6 @@ jobs:
           fi
           case "$plan" in
             success) echo "All selected plans succeeded." ;;
-            skipped) echo "The account / layer narrowing selected no pair - nothing to plan." ;;
+            skipped) echo "The account / environment / layer narrowing selected no run - nothing to plan." ;;
             *)       echo "::error::at least one plan failed"; exit 1 ;;
           esac

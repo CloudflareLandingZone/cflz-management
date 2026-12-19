@@ -8,6 +8,11 @@ on:
         description: 'Account directory name under deployment/accounts/.'
         required: true
         type: string
+      environment:
+        description: 'Environment folder under the account (prod, dev, ...), or "platform" for the account folder itself.'
+        required: false
+        default: 'platform'
+        type: string
       layer:
         description: 'Layer directory name under deployment/layers/ whose state is locked.'
         required: true
@@ -35,16 +40,97 @@ permissions:
   contents: read
 
 concurrency:
-  group: tf-${{ inputs.account }}-${{ inputs.layer }}
+  group: tf-${{ inputs.account }}-${{ inputs.environment || 'platform' }}-${{ inputs.layer }}
   cancel-in-progress: false
 
 jobs:
+  # The inputs are free text, and the next job's environment name is built from
+  # them. They are checked here, in a job with no environment and no secrets:
+  # GitHub creates a missing environment on the spot, with no reviewers, so a
+  # typo must stop before it can name one.
+  check:
+    name: check inputs
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.resolve.outputs.environment }}
+      scope_dir: ${{ steps.resolve.outputs.scope_dir }}
+      state_key: ${{ steps.resolve.outputs.state_key }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve the state
+        id: resolve
+        shell: bash
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          SCOPE: ${{ inputs.environment || 'platform' }}
+          LAYER: ${{ inputs.layer }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM" != "$LAYER" ]]; then
+            echo "::error::confirm was '$CONFIRM' but the layer is '$LAYER'. Nothing was touched."
+            exit 1
+          fi
+
+          # Each name must be a folder that exists, and none may hold a slash or
+          # start with a dot, so `..` can never reach a path, a state key or an
+          # environment name.
+          name_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          if [[ ! "$ACCOUNT" =~ $name_re || ! -d "deployment/accounts/$ACCOUNT" ]]; then
+            echo "::error::no account folder deployment/accounts/$ACCOUNT"
+            exit 1
+          fi
+          if [[ ! "$LAYER" =~ $name_re || ! -d "deployment/layers/$LAYER" ]]; then
+            echo "::error::no layer folder deployment/layers/$LAYER"
+            exit 1
+          fi
+
+          if [[ "$SCOPE" == "platform" ]]; then
+            target="$ACCOUNT"
+            scope_dir="deployment/accounts/$ACCOUNT"
+          else
+            # The same rule tf-matrix.sh holds environment folders to.
+            if [[ ! "$SCOPE" =~ ^[a-z0-9][a-z0-9_]*$ || "$SCOPE" == "all" || ! -d "deployment/accounts/$ACCOUNT/$SCOPE" ]]; then
+              echo "::error::environment must be 'platform' or a folder under deployment/accounts/$ACCOUNT/, got '$SCOPE'"
+              exit 1
+            fi
+            # A single-folder layer may have its state in any one folder, so
+            # only a platform-only layer is refused here.
+            layer_scope="$(bash .github/scripts/layer-scope.sh "deployment/layers/$LAYER")"
+            if [[ "$layer_scope" == "platform" ]]; then
+              echo "::error::$LAYER is platform-only and has no state in the '$SCOPE' environment. Use environment=platform."
+              exit 1
+            fi
+            target="$ACCOUNT-$SCOPE"
+            scope_dir="deployment/accounts/$ACCOUNT/$SCOPE"
+          fi
+          {
+            echo "environment=$target-$LAYER-apply"
+            echo "scope_dir=$scope_dir"
+            echo "state_key=${scope_dir#deployment/accounts/}/$LAYER.tfstate"
+          } >>"$GITHUB_OUTPUT"
+          echo "environment: $target-$LAYER-apply"
+          echo "state key:   ${scope_dir#deployment/accounts/}/$LAYER.tfstate"
+
+      # In a job with no environment on purpose: the only R2 key visible here is
+      # a repository- or organisation-level one, which must not exist once each
+      # scope has its own state bucket and keys.
+      - name: Check the state backend configuration
+        env:
+          TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+          TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
+          REPO_LEVEL_R2_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' || secrets.R2_SECRET_ACCESS_KEY != '' }}
+        run: bash .github/scripts/tf-state-bucket.sh check
+
   unlock:
-    name: unlock ${{ inputs.account }} / ${{ inputs.layer }}
+    name: unlock ${{ inputs.account }} / ${{ inputs.environment || 'platform' }} / ${{ inputs.layer }}
+    needs: check
     runs-on: ubuntu-latest
     # The layer's apply environment, so this inherits its reviewer gate. The
     # operation is narrow, but its failure mode - unlocking a live run - is not.
-    environment: ${{ inputs.account }}-${{ inputs.layer }}-apply
+    environment: ${{ needs.check.outputs.environment }}
 
     defaults:
       run:
@@ -55,16 +141,23 @@ jobs:
       TF_INPUT: '0'
       LAYER_DIR: deployment/layers/${{ inputs.layer }}
       ACCOUNT_DIR: deployment/accounts/${{ inputs.account }}
-      STATE_KEY: ${{ inputs.account }}/${{ inputs.layer }}.tfstate
-      LOCK_KEY: ${{ inputs.account }}/${{ inputs.layer }}.tfstate.tflock
+      SCOPE_DIR: ${{ needs.check.outputs.scope_dir }}
+      STATE_KEY: ${{ needs.check.outputs.state_key }}
+      LOCK_KEY: ${{ needs.check.outputs.state_key }}.tflock
+      RUN_LABEL: ${{ inputs.account }} / ${{ inputs.environment || 'platform' }} / ${{ inputs.layer }}
+      DEPLOY_ENVIRONMENT: ${{ needs.check.outputs.environment }}
+      # One of the two is set. STATE_BUCKET, the bucket this run uses, is derived
+      # from them by tf-state-bucket.sh in the first step.
       TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+      TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
       TF_BACKEND_ENDPOINT: ${{ vars.TF_BACKEND_ENDPOINT }}
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
       AWS_EC2_METADATA_DISABLED: 'true'
+      # Whether the environment holds a Cloudflare token, never the token.
+      ENVIRONMENT_HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
       LOCK_ID: ${{ inputs.lock_id }}
-      CONFIRM: ${{ inputs.confirm }}
       DRY_RUN: ${{ inputs.dry_run }}
 
     steps:
@@ -72,24 +165,36 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Check inputs
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          SCOPE: ${{ inputs.environment || 'platform' }}
         run: |
           set -euo pipefail
-          if [[ "$CONFIRM" != "${{ inputs.layer }}" ]]; then
-            echo "::error::confirm was '$CONFIRM' but the layer is '${{ inputs.layer }}'. Nothing was touched."
+          # Same guard as state-forget.yml: with one shared state bucket the R2
+          # keys are repository secrets and reach this job even in an
+          # environment nobody set up, which GitHub creates on the spot with no
+          # reviewers.
+          if [[ "$ENVIRONMENT_HAS_TOKEN" != "true" ]]; then
+            echo "::error::environment '$DEPLOY_ENVIRONMENT' holds no CLOUDFLARE_API_TOKEN, so it was never set up and has no reviewers. Run .github/scripts/bootstrap-environments.sh first. Nothing was touched."
             exit 1
           fi
 
           missing=()
-          [[ -n "${AWS_ACCESS_KEY_ID:-}"     ]] || missing+=("secret R2_ACCESS_KEY_ID")
-          [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY")
-          [[ -n "${TF_BACKEND_BUCKET:-}"     ]] || missing+=("variable TF_BACKEND_BUCKET")
+          [[ -n "${AWS_ACCESS_KEY_ID:-}"     ]] || missing+=("secret R2_ACCESS_KEY_ID (environment '$DEPLOY_ENVIRONMENT' when TF_BACKEND_BUCKET_PREFIX is set)")
+          [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY (environment '$DEPLOY_ENVIRONMENT' when TF_BACKEND_BUCKET_PREFIX is set)")
           [[ -n "${TF_BACKEND_ENDPOINT:-}"   ]] || missing+=("variable TF_BACKEND_ENDPOINT")
           [[ -d "$LAYER_DIR"                 ]] || missing+=("layer directory $LAYER_DIR")
           [[ -d "$ACCOUNT_DIR"               ]] || missing+=("account directory $ACCOUNT_DIR")
+          [[ -d "$SCOPE_DIR"                 ]] || missing+=("environment directory $SCOPE_DIR")
           if [[ ${#missing[@]} -gt 0 ]]; then
             printf '::error::missing %s\n' "${missing[@]}"
             exit 1
           fi
+
+          # The shared bucket, or this scope's own - see tf-state-bucket.sh.
+          STATE_BUCKET="$(bash .github/scripts/tf-state-bucket.sh name "$ACCOUNT" "$SCOPE")"
+          echo "STATE_BUCKET=$STATE_BUCKET" >>"$GITHUB_ENV"
+          echo "state bucket: $STATE_BUCKET"
 
           # Terraform lock IDs are UUIDs. Checked here so a truncated paste
           # fails on the input rather than after an init, and because the value
@@ -116,7 +221,7 @@ jobs:
 
           if ! aws s3api get-object \
                 --endpoint-url "$TF_BACKEND_ENDPOINT" \
-                --bucket "$TF_BACKEND_BUCKET" \
+                --bucket "$STATE_BUCKET" \
                 --key "$LOCK_KEY" \
                 lock.json >get-object.log 2>&1; then
             if grep -qiE 'NoSuchKey|Not Found|404' get-object.log; then
@@ -125,11 +230,8 @@ jobs:
               exit 0
             fi
             # Anything else - keys that cannot read the object, a wrong
-            # endpoint, no AWS CLI - is not a reason to refuse the unlock: the
-            # s3 backend does its own lock-ID comparison, so force-unlock is
-            # still safe without this pre-check. Warn and carry on, because the
-            # operator dispatched this against a lock whose details they have
-            # already read out of a failing run.
+            # endpoint, no AWS CLI - only warns: the s3 backend does its own
+            # lock-ID comparison, so force-unlock is safe without this pre-check.
             echo "::warning title=Could not read the lock::$(tail -n 3 get-object.log). Proceeding; the s3 backend compares the lock ID itself."
             echo "outcome=unreadable" >>"$GITHUB_OUTPUT"
             exit 0
@@ -203,7 +305,7 @@ jobs:
           # -lock=false: init needs no state lock, and the whole premise of this
           # run is that the lock cannot be acquired.
           terraform init -reconfigure -input=false -lock=false \
-            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="key=${STATE_KEY}" \
             -backend-config="endpoints={\"s3\":\"${TF_BACKEND_ENDPOINT}\"}"
 
@@ -221,13 +323,11 @@ jobs:
         if: steps.read_lock.outputs.outcome != 'absent' && inputs.dry_run != true
         run: |
           set -euo pipefail
-          # force-unlock exiting 0 is the authority here; this is a second pair
-          # of eyes on the bucket, because a lock somehow still present means
-          # the next plan fails identically, and the operator should hear that
-          # from this run rather than from that one.
+          # force-unlock exiting 0 is the authority; this double-checks the
+          # bucket, since a lock still present would fail the next plan the same way.
           if aws s3api head-object \
                --endpoint-url "$TF_BACKEND_ENDPOINT" \
-               --bucket "$TF_BACKEND_BUCKET" \
+               --bucket "$STATE_BUCKET" \
                --key "$LOCK_KEY" >/dev/null 2>&1; then
             echo "::error::$LOCK_KEY is still in the bucket after force-unlock."
             exit 1
@@ -241,19 +341,26 @@ jobs:
 
       - name: Report
         if: always()
+        # The lock fields come from the lock object in the bucket, so they
+        # reach the script as variables rather than being pasted into it.
+        env:
+          LOCK_OUTCOME: ${{ steps.read_lock.outputs.outcome || 'not checked' }}
+          LOCK_WHO: ${{ steps.read_lock.outputs.who }}
+          LOCK_CREATED: ${{ steps.read_lock.outputs.created }}
+          LOCK_OPERATION: ${{ steps.read_lock.outputs.operation }}
         run: |
           set -euo pipefail
           {
-            echo "### State unlock — \`${{ inputs.account }}\` / \`${{ inputs.layer }}\`"
+            echo "### State unlock — \`$RUN_LABEL\`"
             echo
             echo "- State key: \`$STATE_KEY\`"
             echo "- Lock ID given: \`$LOCK_ID\`"
             echo "- Dry run: \`$DRY_RUN\`"
-            echo "- Lock: \`${{ steps.read_lock.outputs.outcome || 'not checked' }}\`"
-            if [[ -n "${{ steps.read_lock.outputs.who }}" ]]; then
-              echo "- Held by: \`${{ steps.read_lock.outputs.who }}\`"
-              echo "- Taken at: \`${{ steps.read_lock.outputs.created }}\`"
-              echo "- Operation: \`${{ steps.read_lock.outputs.operation }}\`"
+            echo "- Lock: \`$LOCK_OUTCOME\`"
+            if [[ -n "$LOCK_WHO" ]]; then
+              echo "- Held by: \`$LOCK_WHO\`"
+              echo "- Taken at: \`$LOCK_CREATED\`"
+              echo "- Operation: \`$LOCK_OPERATION\`"
             fi
             echo "- Result: ${{ job.status }}"
             if [[ "$DRY_RUN" != "true" && "${{ job.status }}" == "success" ]]; then

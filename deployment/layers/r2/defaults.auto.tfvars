@@ -2,7 +2,7 @@
 
 # Placement and residency. Null lets Cloudflare place each bucket near its first write.
 # Set default_bucket_location (e.g. "weur") to land the fleet in one region.
-# Set default_jurisdiction (e.g. "eu") where residency is a regulatory requirement rather than a latency preference - the latter cannot be changed after a bucket is created.
+# Set default_jurisdiction (e.g. "eu") for a regulatory residency requirement. Jurisdiction cannot be changed after a bucket is created.
 
 default_bucket_location = null
 default_jurisdiction    = null

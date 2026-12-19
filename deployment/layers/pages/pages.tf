@@ -1,14 +1,10 @@
 # Cloudflare Pages projects: static and Jamstack front ends, their branch
 # deployment rules, runtime bindings and custom domains.
 #
-# Its own layer rather than part of workers. A Pages project is a separate
-# product with its own permission group, and keeping it apart means the token
-# that can change what a site serves cannot also rewrite the Workers in front
-# of the API it calls.
+# Kept apart from workers so the Pages token cannot also change Workers.
 #
-# Access is deliberately not here. Protecting an internal portal is a zerotrust
-# layer change, made with that layer's token; the pages_access_applications
-# output is the hand-over, shaped to paste straight into zerotrust.tfvars.
+# Access applications are written by the zerotrust layer; the
+# pages_access_applications output is shaped to paste into zerotrust.tfvars.
 module "pages_project" {
   source  = "CloudflareLandingZone/lz-pages-project/cloudflare"
   version = "1.0.0"

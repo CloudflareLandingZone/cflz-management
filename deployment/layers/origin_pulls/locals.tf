@@ -1,12 +1,11 @@
 # Joins the zone inventory to its Authenticated Origin Pulls configuration,
 # hands each zone only the certificates its own entries name, and derives the
-# preflight assertions - so origin_pulls.tf reads as a plain module call.
+# preflight assertions.
 
 locals {
   # var.origin_pull_certificates is sensitive, so only its KEYS are ever
   # unmarked, and only after sensitive() has guaranteed a mark for nonsensitive()
-  # to strip - an empty map carries none. No PEM and no private key is unmarked
-  # anywhere in this layer.
+  # to strip - an empty map carries none.
   supplied_certificate_keys = nonsensitive(sensitive(sort(keys(var.origin_pull_certificates))))
 
   # A zone key with no entry is not configured by this layer at all. A key with
@@ -43,8 +42,6 @@ locals {
     for key, config in local.managed_zones : key => local.zone_level_enabled[key] && config.certificate_key == null
   }
 
-  # Module inputs, one entry per zone.
-  #
   # A certificate_key that names nothing supplied resolves to null / is dropped
   # here rather than failing as an invalid index; preflight.tf reports it, and
   # the module reports it again against its own inputs.
@@ -53,9 +50,6 @@ locals {
       domain_name = var.zones[key].domain_name
       enabled     = local.zone_level_enabled[key]
 
-      # try() covers both "no certificate_key" and "a key naming material that
-      # was not supplied" in one expression, without an index error in either
-      # case. The second is reported by preflight.tf.
       zone_certificate = try(var.origin_pull_certificates[config.certificate_key], null)
 
       hostname_certificates = {

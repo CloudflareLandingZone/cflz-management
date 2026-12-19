@@ -1,13 +1,13 @@
 # Layer wan - platform baseline. Auto-loaded from this directory.
 
-# Health checks are what make failover work: Cloudflare withdraws an unhealthy tunnel from the routing table, so traffic moves to the next route for the prefix.
-# Declared for every tunnel rather than left to Cloudflare's default, so switching one off in the dashboard shows up as drift.
+# Health checks drive failover: Cloudflare withdraws an unhealthy tunnel from the routing table.
+# Set explicitly so switching one off in the dashboard shows up as drift.
 default_tunnel_health_check_enabled   = true
 default_tunnel_health_check_rate      = "mid"
 default_tunnel_health_check_type      = "reply"
 default_tunnel_health_check_direction = "unidirectional"
 
-# Null leaves Cloudflare's own defaults alone. Cloudflare's GRE MTU is 1476
+# Null leaves Cloudflare's own defaults alone.
 default_gre_tunnel_ttl           = null
 default_ipsec_replay_protection  = null
 default_automatic_return_routing = null

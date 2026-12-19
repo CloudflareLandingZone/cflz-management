@@ -13,11 +13,11 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer:
+  # One state per layer per folder: the account folder or one environment.
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/pages.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/pages.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:
@@ -37,9 +37,8 @@ terraform {
   # var and every binding ID. Treat a leak of this state, or of a saved plan of
   # this layer, as a leak of those secrets.
   #
-  # Losing this state is less severe than for turnstile but not free: a rebuilt
-  # state tries to create projects that already exist, and the API refuses. Adopt
-  # them instead - see imports.tf.
+  # A rebuilt state tries to create projects that already exist, and the API
+  # refuses. Adopt them instead - see imports.tf.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

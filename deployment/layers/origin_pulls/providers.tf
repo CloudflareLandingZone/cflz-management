@@ -7,10 +7,8 @@
 #   Zone:Read                   so data.cloudflare_zone can resolve a zone key
 #                               to its ID
 #
-# Notably NOT Zone:Edit and not DNS:Edit. This token can change what the edge
-# presents to an origin; it cannot change where a hostname points, which is the
-# separation worth having - an attacker holding both could repoint a hostname at
-# an origin of their own and have the edge authenticate to it.
+# Do not grant Zone:Edit or DNS:Edit: a token holding both could repoint a
+# hostname at another origin and have the edge authenticate to it.
 #
 # The certificates themselves do not come through this token. They arrive as
 # TF_VAR_origin_pull_certificates. See variables.tf.

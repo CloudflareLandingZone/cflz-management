@@ -3,11 +3,11 @@
 #   terraform -chdir=layers/wan plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
 #     -var-file=../../accounts/account_a/wan.tfvars
-##
-# THE PRE-SHARED KEYS ARE NOT IN THIS FILE AND MUST NEVER BE. 
+#
+# THE PRE-SHARED KEYS ARE NOT IN THIS FILE AND MUST NEVER BE.
 #   TF_VAR_wan_ipsec_tunnel_psks={"london_primary":"<psk>","london_secondary":"<psk>"}
 #
-# Cloudflare WAN is not enabled here. It is an Enterprise entitlement Cloudflare
+# Cloudflare WAN is an Enterprise entitlement that this layer cannot enable.
 #
 # Addresses below use the documentation ranges: 192.0.2.0/24 stands in for the
 # anycast addresses Cloudflare allocates to the account, and 203.0.113.0/24 for
@@ -51,24 +51,21 @@ wan_gre_tunnels = {
     health_check_target = "10.20.0.1"
   }
 
-  # Dynamic routing instead of static routes, for a site whose internal
-  # addressing changes often enough that a pull request per prefix is friction:
+  # BGP instead of static routes, set on a tunnel:
   #
   #   bgp_customer_asn   = 65010
   #   bgp_extra_prefixes = ["10.30.0.0/16"]
   #
   # The session key, if the device wants one, comes from the apply environment as
-  # TF_VAR_wan_bgp_md5_keys and not from this file. Cloudflare is explicit that MD5 is not a security control.
+  # TF_VAR_wan_bgp_md5_keys and not from this file.
 }
 
 wan_static_routes = {
-  # Two routes per prefix, down two different tunnels. That is what makes the
-  # site survive one circuit failing, and the plan refuses a prefix with only
-  # one route unless allow_single_tunnel_prefixes is set.
+  # Two routes per prefix, down two different tunnels. The plan refuses a prefix
+  # with only one route unless allow_single_tunnel_prefixes is set.
   #
-  # The next hop is not written here. tunnel_key resolves it from the tunnel's
-  # /31: the address in interface_address is Cloudflare's own end, and a route
-  # pointing at that is a blackhole the dashboard shows as configured.
+  # tunnel_key resolves the next hop to the customer end of the tunnel's /31;
+  # interface_address is Cloudflare's end.
   london_lan_primary = {
     prefix      = "10.10.0.0/16"
     tunnel_key  = "london_primary"

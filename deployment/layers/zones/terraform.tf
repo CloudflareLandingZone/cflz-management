@@ -17,12 +17,12 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer. Pass the varying parts at init time so
-  # nothing account-specific is committed:
+  # One state per layer per folder: the account folder or one environment.
+  # Pass the varying parts at init time so nothing account-specific is committed:
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/zones.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/zones.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:

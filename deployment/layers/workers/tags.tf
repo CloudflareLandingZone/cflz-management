@@ -5,7 +5,7 @@
 # API. This resolves each resource's complete tag set from var.resource_tags and
 # outputs it with the resource ID; .github/scripts/resource-tags.sh applies it
 # after the apply, from a job holding a token of its own. The precedence rules
-# are in accounts/<account>/tags.tfvars.
+# are at the top of each folder's tags.tfvars.
 #
 # Workers deployed with wrangler from their own repositories are not in this
 # layer's state, so they are not tagged from here.

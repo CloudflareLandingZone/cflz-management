@@ -13,11 +13,11 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer:
+  # One state per layer per folder: the account folder or one environment.
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/origin_pulls.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/origin_pulls.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:
@@ -33,12 +33,10 @@ terraform {
   #
   # THIS LAYER'S STATE HOLDS PRIVATE KEYS. Every client certificate uploaded
   # through var.origin_pull_certificates is recorded with its private key in
-  # plain text, because Terraform records what it sent. Each one is an identity
-  # the origin is being told to trust, so anyone holding this state - or a saved
-  # plan of this layer - can present it and be accepted by that origin as though
-  # they were the Cloudflare edge. Treat a leak of either as a compromise of
-  # every certificate in it: revoke, upload a replacement, and only then remove
-  # the old one from the origin's trust store.
+  # plain text. Anyone holding this state, or a saved plan of this layer, can
+  # present those certificates to the origin as the Cloudflare edge. On a leak,
+  # revoke each certificate, upload a replacement, and only then remove the old
+  # one from the origin's trust store.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

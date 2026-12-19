@@ -8,17 +8,17 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.dangling_zone_keys) == 0
-      error_message = "zone_keys names a zone that is not in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Both layers must be given the same accounts/<account>/zones.tfvars."
+      error_message = "zone_keys names a zone that is not in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Fix the key, or add the zone to zones.tfvars in the same folder as notifications.tfvars."
     }
 
     precondition {
       condition     = length(local.committed_credentials) == 0
-      error_message = "These webhooks commit a credential-shaped URL in notifications.tfvars: ${join("; ", local.committed_credentials)}. The value is not shown. A Slack, Discord, Google Chat, Feishu or Teams webhook URL, or a URL with a token or key in it, is the credential for that destination. Remove url from notifications.tfvars, supply it as TF_VAR_notification_webhook_secrets under the same key, and revoke the URL at the chat service - it is in git history now, not just in this commit."
+      error_message = "These webhooks commit a credential-shaped URL in notifications.tfvars: ${join("; ", local.committed_credentials)}. The value is not shown. A Slack, Discord, Google Chat, Feishu or Teams webhook URL, or a URL with a token or key in it, is the credential for that destination. Remove url from notifications.tfvars, supply it as TF_VAR_notification_webhook_secrets under the same key, and revoke the URL at the chat service, as it is in git history."
     }
 
     precondition {
       condition     = length(local.webhooks_without_url) == 0
-      error_message = "These webhooks have no URL: ${join("; ", local.webhooks_without_url)}. Give url in notifications.tfvars for a generic receiver whose URL carries no credential, or supply it as TF_VAR_notification_webhook_secrets under the same key - from the <account>-plan environment, which runs the plan that reads it."
+      error_message = "These webhooks have no URL: ${join("; ", local.webhooks_without_url)}. Give url in notifications.tfvars for a generic receiver whose URL carries no credential, or supply it as TF_VAR_notification_webhook_secrets under the same key in the folder's plan environment (<account>-plan or <account>-<env>-plan)."
     }
 
     precondition {
@@ -33,7 +33,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.insecure_webhooks) == 0
-      error_message = "These webhooks dispatch over plain http://: ${join("; ", local.insecure_webhooks)}. An alert carries hostnames, origin addresses and incident detail, and the cf-webhook-auth secret rides in its headers; over http all of it crosses the internet readable. Use https://, or set allow_insecure_webhook_urls = true in layers/notifications/defaults.auto.tfvars on a pull request that says why."
+      error_message = "These webhooks dispatch over plain http://: ${join("; ", local.insecure_webhooks)}. Alerts and their cf-webhook-auth header would be sent unencrypted. Use https://, or set allow_insecure_webhook_urls = true in layers/notifications/defaults.auto.tfvars."
     }
 
     precondition {
@@ -43,7 +43,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.missing_required_alert_types) == 0
-      error_message = "This account has no enabled policy for these required alert types: ${join(", ", local.missing_required_alert_types)}. required_alert_types in layers/notifications/defaults.auto.tfvars makes them mandatory for every account. Add a policy for each to accounts/<account>/notifications.tfvars."
+      error_message = "This folder has no enabled policy for these required alert types: ${join(", ", local.missing_required_alert_types)}. required_alert_types in layers/notifications/defaults.auto.tfvars makes them mandatory wherever this layer runs. Add a policy for each to this folder's notifications.tfvars."
     }
   }
 }

@@ -5,9 +5,6 @@
 # Bot management adds Bot Management:Edit.
 #
 # manage_zone_subscriptions (or a per-zone manage_subscription) additionally
-# needs Billing:Read and Billing:Write, because the layer then changes rate
-# plans. Do not add billing rights to the routine pipeline token to enable a
-# one-off plan change - use a separate token for that run and take them away
-# again afterwards. A token that can rewrite DNS and change what the account is
-# billed is a materially bigger prize than one that can only do the first.
+# needs Billing:Read and Billing:Write. Use a separate token for that run rather
+# than adding billing rights to the routine pipeline token.
 provider "cloudflare" {}

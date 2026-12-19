@@ -1,9 +1,8 @@
 output "ai_gateway_endpoints" {
   description = <<-EOT
-    The hand-over: per gateway, the base URLs an application is pointed at, and
-    whether it must authenticate. Nothing in this repository changes an
-    application's configuration, so a gateway that appears here and in no
-    application's base URL is proxying nothing.
+    Per gateway, the base URLs an application is pointed at, and whether it
+    must authenticate. Nothing in this repository changes an application's
+    base URL.
 
     - `base`           - <base>/<provider>/<that provider's API path>
     - `openai_compat`  - OpenAI SDK base URL; model "<provider>/<model>" or

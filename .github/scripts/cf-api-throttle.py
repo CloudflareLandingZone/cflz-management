@@ -4,32 +4,22 @@
 #
 # WHY THIS EXISTS
 # ---------------
-# Cloudflare allows 1200 API requests per five minutes per credential. The
-# zones layer holds one cloudflare_zone, one cloudflare_zone_rules and roughly
-# seven cloudflare_zone_setting resources per zone, and every one of them is a
-# GET on every refresh. At a few hundred zones that is thousands of reads in a
-# single plan, and Terraform issues them as fast as its scheduler allows.
+# Cloudflare allows 1200 API requests per five minutes per credential (4/s).
+# The zones layer reads roughly nine resources per zone on every refresh, so a
+# few hundred zones means thousands of reads in one plan, issued as fast as
+# Terraform's scheduler allows.
 #
-# The Cloudflare Terraform provider was able to pace itself in 4.x - `rps`,
-# `retries`, `min_backoff` and `max_backoff` were provider arguments. The 5.x
-# rewrite dropped all four and never replaced them, so a 5.x provider has no
-# rate limiting and no 429 retry at all:
+# The 5.x provider has no rate limiting and no 429 retry (4.x's `rps`,
+# `retries`, `min_backoff` and `max_backoff` were dropped):
 #   https://github.com/cloudflare/terraform-provider-cloudflare/issues/5505
 # The run fails partway through with
 #   429 {"code":971,"message":"Please wait and consider throttling your request speed"}
-# surfaced as "failed to make http request" against whichever resource happened
-# to be in flight.
+# surfaced as "failed to make http request". `-parallelism` caps concurrent
+# resources, not the request rate, so it does not help.
 #
-# `-parallelism` alone does not fix this. It caps how many resources Terraform
-# works on at once, not the request rate: even at -parallelism=1 a sequence of
-# fast reads sustains well over four per second, which is the ceiling 1200/5min
-# works out to.
-#
-# So the pacing is done here instead. The provider's base URL is pointed at this
-# process, every request waits for a token from a shared bucket, and a 429 that
-# still gets through is retried here with the API's own Retry-After rather than
-# failing the resource. Terraform sees a slow API, not a rate-limited one, and
-# the run takes as long as the rate limit says it must.
+# The provider's base URL points at this process. Every request waits for a
+# token from a shared bucket, and a 429 that still gets through is retried with
+# the API's own Retry-After rather than failing the resource.
 #
 # CREDENTIAL HANDLING - read before changing anything below
 # ---------------------------------------------------------
@@ -72,11 +62,9 @@ UPSTREAM_DEFAULT = "api.cloudflare.com"
 API_PREFIX = "/client/v4"
 HEALTH_PATH = "/__throttle/health"
 
-# RFC 7230 hop-by-hop headers. They describe a single connection and must not be
-# forwarded across one, in either direction. Transfer-Encoding matters most:
-# every response is re-sent here with an explicit Content-Length, so passing the
-# upstream's chunked encoding through would describe a framing that no longer
-# applies.
+# RFC 7230 hop-by-hop headers, plus Host and Content-Length, which are set here.
+# Never forwarded in either direction. Transfer-Encoding matters most: every
+# response is re-sent with an explicit Content-Length.
 HOP_BY_HOP = frozenset(
     [
         "connection",
@@ -95,19 +83,16 @@ HOP_BY_HOP = frozenset(
 # A 429 means the request was rejected before it was acted on, so retrying it is
 # safe whatever the method. A 5xx or a dropped connection is ambiguous - the
 # write may already have landed - so those are only retried for methods where a
-# repeat cannot create a second resource. POST is absent deliberately: retrying
-# a POST that returned 502 is how you get two of something.
+# repeat cannot create a second resource. POST is absent deliberately.
 IDEMPOTENT = frozenset(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"])
 
 
 class TokenBucket:
     """Shared rate limiter. Blocks the calling thread until a token is free.
 
-    A bucket rather than a fixed sleep between requests because Cloudflare's
-    limit is a budget over a window, not a minimum spacing: a short burst is
-    fine as long as the average holds. `burst` is how much of the budget may be
-    spent at once, and is kept small so a burst cannot eat a meaningful slice of
-    the 1200 and leave the rest of the run starved.
+    Cloudflare's limit is a budget over a window, not a minimum spacing, so a
+    short burst is fine while the average holds. `burst` caps how much of the
+    budget may be spent at once.
     """
 
     def __init__(self, rps, burst):
@@ -126,11 +111,9 @@ class TokenBucket:
             if self._tokens >= 1.0:
                 self._tokens -= 1.0
                 return 0.0
-            # The sleep happens while the lock is held on purpose. It serialises
-            # waiting threads into arrival order and, more importantly, keeps the
-            # deficit accounting honest - releasing the lock first would let every
-            # waiting thread compute its wait against the same empty bucket and
-            # then all wake together, which is the burst this exists to prevent.
+            # Sleeps with the lock held on purpose: releasing it first would let
+            # every waiting thread compute its wait against the same empty bucket
+            # and then all wake together.
             wait = (1.0 - self._tokens) / self._rps
             time.sleep(wait)
             self._tokens = 0.0
@@ -169,12 +152,7 @@ class Stats:
 
 
 class Upstream:
-    """One HTTPS connection per worker thread, reused across requests.
-
-    Connection reuse is not an optimisation here so much as a correctness aid: a
-    fresh TLS handshake per request would double the traffic Cloudflare sees from
-    this host and add latency that the token bucket would then pace on top of.
-    """
+    """One HTTPS connection per worker thread, reused across requests."""
 
     def __init__(self, host, timeout):
         self.host = host
@@ -227,10 +205,8 @@ class Handler(BaseHTTPRequestHandler):
     verbose = False
 
     def log_message(self, fmt, *args):
-        # BaseHTTPRequestHandler's default writes the request line to stderr for
-        # every request. Silenced because the request line is the only place a
-        # query string could carry something identifying, and because a
-        # per-request line across thousands of requests buries the run log.
+        # Silences the default per-request line on stderr: a query string could
+        # carry something identifying, and thousands of lines bury the run log.
         pass
 
     def _note(self, msg):
@@ -242,11 +218,9 @@ class Handler(BaseHTTPRequestHandler):
     def _normalise_path(self):
         """Ensure the path carries the API prefix.
 
-        The provider resolves request paths against CLOUDFLARE_BASE_URL, and
-        whether the resolution keeps a trailing path segment depends on whether
-        that URL ends in a slash. Both spellings are accepted rather than made a
-        deployment detail nobody remembers: a path that already starts with
-        /client/v4 is passed through, and one that does not gets the prefix.
+        Whether the provider keeps the /client/v4 segment depends on whether
+        CLOUDFLARE_BASE_URL ends in a slash, so paths with and without it are
+        both accepted.
         """
         path = self.path
         if not path.startswith("/"):
@@ -274,10 +248,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return None
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
-            # The Cloudflare provider always sends a Content-Length, so this is a
-            # guard rather than a path in use. Reading a chunked body correctly
-            # needs the de-chunking http.client does on responses but not on
-            # inbound server requests, so it is refused rather than mishandled.
+            # Guard only: the provider always sends Content-Length, and
+            # http.server does not de-chunk request bodies.
             self._fail(411, "chunked request bodies are not proxied")
             return False
         return None
@@ -374,10 +346,9 @@ class Handler(BaseHTTPRequestHandler):
                 continue
 
             if status == 429:
-                # Out of attempts. Passed through rather than rewritten so the
-                # provider reports Cloudflare's own error, and so the run log
-                # shows the rate limit was hit despite the pacing - which means
-                # --rps is set too high for this credential.
+                # Out of attempts. Passed through so the provider reports
+                # Cloudflare's own error; reaching this means --rps is too high
+                # for this credential.
                 self.stats.bump("throttled_429")
                 self._note(
                     f"{method} {path}: 429 after {self.max_attempts} attempts, "

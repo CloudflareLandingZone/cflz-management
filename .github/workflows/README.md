@@ -40,24 +40,85 @@ was reviewed.
 There is deliberately **no destroy path**. Destroying a zone takes every DNS
 record in it.
 
+## Scopes: platform and environments
+
+Each account tree under `deployment/accounts/` has two levels. The account
+folder itself is the **platform** scope: what the account has one of. Each
+subfolder (`prod`, `dev`, `test`, any name) is an **environment**: the workloads
+of that environment. A layer runs in a scope only if that folder holds its
+`<layer>.tfvars`, and every `{account, scope, layer}` run has its own state, its
+own plan and its own approval. Every layer used to run for every account, file
+or no file; an account upgrading from that needs a `<layer>.tfvars` for each
+layer it still has state for. See
+[deployment/README.md](../../deployment/README.md#platform-and-environments).
+
+| | Platform | Environment |
+|---|---|---|
+| Folder | `accounts/<account>/` | `accounts/<account>/<env>/` |
+| State key | `<account>/<layer>.tfstate` | `<account>/<env>/<layer>.tfstate` |
+| Plan environment | `<account>-plan` | `<account>-<env>-plan` |
+| Apply environment | `<account>-<layer>-apply` | `<account>-<env>-<layer>-apply` |
+| Dispatch input `environment` | `platform` | `<env>` |
+
+The plan, apply and drift workflows take three inputs, each defaulting to `all`:
+`account`, `environment` and `layer`. `environment=dev` runs only what is in the
+`dev` folders, with dev's tokens and dev's reviewers, and never reads a prod
+file. `environment=platform` runs only the account folders.
+
+Apply one environment at a time. With `environment=all`, every scope shares one
+matrix per tier, so a failed or declined dev plan or apply fails that tier and
+stops prod and every later tier with it.
+
+A plan run's concurrency group is its ref, account, environment and layer
+inputs; an apply run's is its ref, account and environment inputs. So a dev
+apply and a prod apply can run side by side, and two applies of the same
+selection queue. Each job also holds the per-state-key group described under
+[Remote state](#remote-state).
+
+State is isolated per scope when `TF_BACKEND_BUCKET_PREFIX` is set: each scope
+has its own bucket and its own R2 keys, held as secrets of that scope's
+environments, so a dev job holds nothing that opens prod's state. With
+`TF_BACKEND_BUCKET` instead, every scope's state sits in one bucket read with
+one pair of repository-level keys: any job, a dev plan included, can read and
+overwrite prod's state, and state holds secrets in plain text. Use the first for
+any account with more than one scope. See
+[A state bucket per scope](#a-state-bucket-per-scope).
+
+In the rest of this document `<account>-plan` and `<account>-<layer>-apply`
+name the environments of whichever scope a layer runs in: for a layer in an
+environment folder read them as `<account>-<env>-plan` and
+`<account>-<env>-<layer>-apply`.
+
 ## What gets run, and in what order
 
 Nothing is hardcoded. [`tf-matrix.sh`](../scripts/tf-matrix.sh) and
 [`tf-varfiles.sh`](../scripts/tf-varfiles.sh) read the answers out of the
-Terraform source, so adding an account, a layer or a module needs no edit here:
+Terraform source, so adding an account, an environment, a layer or a module needs no edit here:
 
-- **Which pairs run.** `terraform-plan.yml` and `terraform-apply.yml` are manual,
-  so there is no diff to narrow against: they run every pair the `account` and
-  `layer` inputs allow, which by default is the whole fleet. `ci.yml`'s offline
-  plan does narrow by the changed files: a change to
-  `accounts/account_a/waf.tfvars` selects the `waf` layer for `account_a` and
-  nothing else; a change to `modules/zone_base/` selects every layer that calls
-  that module, for every account.
+- **Which runs are selected.** A run is an account, a scope and a layer whose
+  `<layer>.tfvars` sits in that scope's folder. `terraform-plan.yml` and
+  `terraform-apply.yml` are manual, so there is no diff to narrow against: they
+  run everything the `account`, `environment` and `layer` inputs allow, which by
+  default is the whole fleet. `ci.yml`'s offline plan does narrow by the changed
+  files: a change to `accounts/account_a/prod/waf.tfvars` selects the `waf`
+  layer for `account_a` / `prod` and nothing else; a change to
+  `accounts/account_a/account.tfvars` selects every scope of `account_a`,
+  because every environment inherits it; a change to `modules/zone_base/` selects every layer that calls
+  that module, wherever it runs.
 - **Which var files a layer takes**: a var file belongs to a layer when every
   top-level variable it assigns is declared by that layer. This works because
-  no two files in an account tree assign the same variable (see
-  `deployment/README.md`). `tf-varfiles.sh` fails when two files passed to one
-  layer do, and `ci.yml`'s `config guards` job runs it for every pair.
+  no two files in a folder assign the same variable (see
+  `deployment/README.md`). The files come from the folder the layer runs in,
+  plus the account's `account.tfvars` for an environment. `tf-varfiles.sh`
+  fails when two files passed to one layer assign the same variable, and
+  `ci.yml`'s `config guards` job runs it for every layer and folder.
+- **Platform-only and single-folder layers.** A layer whose `scope.tf` declares
+  `deployment_scope = "platform"` owns an account-wide singleton. Its tfvars in
+  an environment folder fails `tf-matrix.sh`, and so every workflow that calls
+  it. `deployment_scope = "single"` (`bulk_redirects`) may run in any one folder
+  of an account; its tfvars in two folders of one account fails the same way.
+  Any other value fails too. [`layer-scope.sh`](../scripts/layer-scope.sh) reads
+  the file for every workflow and script.
 - **Apply order**, as three sequential tiers. Everything within a tier runs
   concurrently; each tier is *planned* only after the previous one has *applied*.
 
@@ -99,8 +160,8 @@ the Tagging API is in public beta, so tags are written by
 [`resource-tags.sh`](../scripts/resource-tags.sh) rather than by Terraform.
 Terraform still decides what they are:
 
-1. **`accounts/<account>/tags.tfvars`** assigns one variable, `resource_tags`:
-   account-wide defaults, the values a key may take, and per-type defaults and
+1. **`tags.tfvars`**, in the account folder and in each environment folder that
+   tags anything, assigns one variable, `resource_tags`: folder-wide defaults, the values a key may take, and per-type defaults and
    per-resource tags keyed by the same logical keys as the other tfvars. Its
    header carries the precedence rules.
 2. **Each tagging layer** - `zones`, `zerotrust`, `r2`, `workers`, `d1` - declares that
@@ -114,7 +175,8 @@ Terraform still decides what they are:
    `terraform apply`. Only it can read state, and state is the only thing that
    knows the IDs.
 4. **The `resource tags` job** in `terraform-apply.yml` runs once per account
-   after the last tier, downloads that run's manifests and makes Cloudflare
+   after the last tier, downloads that run's manifests - from the account's
+   platform scope and every environment the run applied - and makes Cloudflare
    match them. It reads each resource's tags and writes only the ones that
    differ, so a run with nothing to change writes nothing. It runs in its own
    `<account>-tags-apply` environment: no layer's token needs tag write, and the
@@ -224,20 +286,27 @@ a live credential. It binds `127.0.0.1` only — nothing off the runner can reac
 ## Remote state
 
 State lives in Cloudflare R2 through Terraform's S3-compatible backend, one state
-object per `{account, layer}` pair:
+object per `{account, scope, layer}` run:
 
 ```
-<TF_BACKEND_BUCKET>/
-  account_a/zones.tfstate
-  account_a/waf.tfstate
-  account_a/gateway.tfstate
-  ...one key per layer directory
+<state bucket>/
+  account_a/gateway.tfstate        platform
+  account_a/zerotrust.tfstate
+  account_a/prod/zones.tfstate     environment prod
+  account_a/prod/waf.tfstate
+  account_a/dev/zones.tfstate      environment dev
+  ...one key per <layer>.tfvars in the tree
 ```
 
 The key is derived, not configured: `STATE_KEY` in
-[`_terraform-run.yml`](_terraform-run.yml) is `<account>/<layer>.tfstate`. That
+[`_terraform-run.yml`](_terraform-run.yml) is `<account>/<layer>.tfstate` for the
+platform scope and `<account>/<env>/<layer>.tfstate` for an environment. That
 split is the reason a `waf` apply cannot propose destroying a zone - zones are not
-in its state.
+in its state - and the reason a dev apply cannot touch prod.
+
+Moving a tfvars file between the account folder and an environment folder
+changes its key, and the pipeline does not move state with it. See
+[Moving a layer into an environment](../../deployment/README.md#moving-a-layer-into-an-environment).
 
 **Leave the `backend "s3"` block in each layer's `terraform.tf` commented out.**
 It is committed as documentation only. `ci.yml` runs `init -backend=false` so
@@ -248,16 +317,19 @@ block gives two backend blocks and fails the run - the generate step checks for
 this and errors with an explanation rather than letting Terraform emit its own
 unhelpful message.
 
-Nothing needs pre-creating beyond the bucket itself. The first apply for a pair
+Nothing needs pre-creating beyond the bucket itself. The first apply for a run
 writes its state object; there is no bootstrap step and no import.
 
 Locking is `use_lockfile = true`, which uses S3 conditional writes - supported by
 R2, and needs Terraform 1.11 or newer (every layer requires 1.12, for the
 modules' sake - see CONTRIBUTING.md). R2 has no DynamoDB
 equivalent, so this plus the per-state-key `concurrency` group is the whole of the
-protection against two concurrent applies corrupting one key.
+protection against two concurrent applies corrupting one key. Applies,
+state-forget and state-unlock share `tf-<account>-<scope>-<layer>`; plans use
+`tf-plan-<account>-<scope>-<layer>`, so a queued plan cannot cancel a queued
+apply, and rely on the lock (`-lock-timeout=5m`) when they overlap one.
 
-The lock is therefore an object, `<account>/<layer>.tfstate.tflock`, sitting next
+The lock is therefore an object, the state key with `.tflock` appended, sitting next
 to the state. A run cancelled before it can delete that object leaves it behind
 and blocks the pair - see ["A cancelled run left the state
 locked"](#a-cancelled-run-left-the-state-locked).
@@ -272,13 +344,145 @@ keys, and complete WAF expressions. The bucket is a secret store: no public
 access, no public bucket URL, no custom domain, and the R2 token below scoped to
 it alone.
 
+### A state bucket per scope
+
+Which bucket a run uses depends on which of two repository variables is set.
+Setting both, or neither, fails the run.
+
+| | `TF_BACKEND_BUCKET_PREFIX` (recommended) | `TF_BACKEND_BUCKET` |
+|---|---|---|
+| Buckets | One per scope: `<prefix>-<account>-<scope>`, where scope is `platform` or the environment folder, and underscores become hyphens (`yourorg-tfstate-account-a-prod`) | One, shared by every account and scope |
+| R2 keys | One pair per scope, each able to read and write that scope's bucket only. Environment secrets, in the scope's plan environment and each of its apply environments | One pair, repository secrets, able to read and write everything |
+| What a `dev` job can reach | `dev`'s state | Every scope's state, `prod`'s and the platform's included |
+| Set up by | [`bootstrap-state-backend.sh`](../scripts/bootstrap-state-backend.sh) | By hand |
+
+The state key is the same in both (`account_a/prod/zones.tfstate`), so the tree
+above describes each bucket: a per-scope bucket simply holds one scope's part
+of it.
+
+The per-scope bucket name is derived by
+[`tf-state-bucket.sh`](../scripts/tf-state-bucket.sh) from the account and scope
+of the run, and is not a setting. An environment-level variable could be set in
+the wrong environment, or be missing from one and fall back to a repository
+value, and the job would then read another scope's bucket with no error. A
+derived name cannot be set wrongly, and a job holding the wrong keys gets a 403
+from R2.
+
+The keys are the part that can still go wrong, so two things are checked:
+
+- Every plan, apply, drift, state-forget and state-unlock run starts with
+  `tf-state-bucket.sh check` in a job that has no environment. The only
+  `R2_ACCESS_KEY_ID` such a job can see is a repository- or organisation-level
+  one, and with `TF_BACKEND_BUCKET_PREFIX` set its presence fails the run. A
+  repository-level key would otherwise stand in for any environment that is
+  missing its own. The same check fails two scopes whose folder names make the
+  same bucket name, and it warns on every run while more than one scope shares
+  a bucket.
+- `bootstrap-environments.sh` refuses to run in the same situation.
+
+**What this isolates, and what it does not.** It separates jobs and
+credentials: a dev run, a leaked dev key or a mistake in a dev workflow cannot
+read or overwrite prod's state. It does not make repository write access a
+boundary between people. A plan environment has no reviewers and accepts any
+branch, because plans run from feature branches, so anyone who can push a branch
+can run a workflow in `<account>-prod-plan` and use the R2 keys and the
+read-only token it holds. Where that matters, limit the prod plan environment's
+deployment branches to `main`, so prod plans run from `main` only, or keep prod
+in a repository of its own. Apply environments are already `main`-only and
+gated.
+
+The plan environment's key can write as well as read. A plan takes the state
+lock, which is an object in the bucket.
+
+**Setting it up on a new repository.** Create the environments first (the plan
+environments by hand, the rest with `bootstrap-environments.sh`), then:
+
+```bash
+gh variable set TF_BACKEND_ENDPOINT --repo <owner/repo> --body "https://<state-account-id>.r2.cloudflarestorage.com"
+gh variable set TF_BACKEND_BUCKET_PREFIX --repo <owner/repo> --body "yourorg-tfstate"
+DRY_RUN=1 bash .github/scripts/bootstrap-state-backend.sh   # lists the buckets and environments
+bash .github/scripts/bootstrap-state-backend.sh
+```
+
+For each scope the script creates the bucket, creates an account-owned API
+token with `Workers R2 Storage Bucket Item Write` on that bucket alone, and sets
+the token's S3 credentials as `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY` in
+the scope's environments. The values go from the Cloudflare API to GitHub
+without being printed or written to disk. It prompts for a Cloudflare API token
+on the state account with `Account API Tokens:Edit` and
+`Workers R2 Storage:Edit`; delete that token afterwards.
+
+It only sets secrets in environments that already exist, and lists the ones it
+could not find. A secret cannot be read back, so when a scope gains an
+environment later (a new layer's apply environment), re-run it with `ROTATE=1`
+and `ONLY_ACCOUNT` / `ONLY_SCOPE`: the scope's keys are rolled and set again in
+all of its environments. The same command rotates a key that may have leaked.
+Runs in flight on that scope lose access to state when its keys are rolled, so
+rotate between runs.
+
+#### Moving to a state bucket per scope
+
+For a repository already running on one shared bucket. Nothing is planned
+against empty state at any point: between steps 2 and 4 runs fail, because each
+environment's new key cannot open the shared bucket.
+
+1. Check nothing is running and no `.tflock` object is in the bucket. Disable
+   the Drift Detection workflow for the duration.
+2. Run `bootstrap-state-backend.sh` with the prefix in the environment, and
+   leave the repository variables alone for now:
+
+   ```bash
+   TF_BACKEND_BUCKET_PREFIX=yourorg-tfstate bash .github/scripts/bootstrap-state-backend.sh
+   ```
+
+3. Copy each scope's state into its bucket, keeping the key. Use an S3 client
+   and an R2 key of your own that can read the old bucket and write the new
+   ones, and delete that key afterwards. Copy `.tfstate` objects only.
+
+   ```bash
+   export AWS_ACCESS_KEY_ID=<your key> AWS_SECRET_ACCESS_KEY=<its secret> AWS_DEFAULT_REGION=auto
+   # R2 does not accept the checksums newer AWS CLI versions send by default.
+   export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+   EP=https://<state-account-id>.r2.cloudflarestorage.com
+   OLD=yourorg-cloudflare-platform-tfstate
+
+   # Platform scope: the objects directly under <account>/, not its subfolders.
+   aws s3 cp "s3://$OLD/account_a/" "s3://yourorg-tfstate-account-a-platform/account_a/" \
+     --recursive --endpoint-url "$EP" --exclude '*' --include '*.tfstate' --exclude '*/*'
+
+   # One environment.
+   aws s3 cp "s3://$OLD/account_a/prod/" "s3://yourorg-tfstate-account-a-prod/account_a/prod/" \
+     --recursive --endpoint-url "$EP" --exclude '*' --include '*.tfstate'
+   ```
+
+4. Switch the pipeline over and remove the shared credentials:
+
+   ```bash
+   gh variable set TF_BACKEND_BUCKET_PREFIX --repo <owner/repo> --body "yourorg-tfstate"
+   gh variable delete TF_BACKEND_BUCKET --repo <owner/repo>
+   gh secret delete R2_ACCESS_KEY_ID --repo <owner/repo>
+   gh secret delete R2_SECRET_ACCESS_KEY --repo <owner/repo>
+   ```
+
+5. Run Terraform Plan with every input at `all`. Every run must report no
+   changes. A run that proposes creating everything is reading an empty bucket:
+   apply nothing, and check step 3 for that scope.
+6. Re-enable Drift Detection. Once a few runs have passed, delete the old
+   bucket and revoke the R2 token that the repository-level keys came from. Its
+   keys were readable by every job for as long as they existed, so revoking the
+   token matters more than deleting the secrets did.
+
+[Moving a layer into an environment](../../deployment/README.md#moving-a-layer-into-an-environment)
+is a copy between two buckets in this layout, done the same way as step 3.
+
 ## Required configuration
 
 ### Repository variables
 
 | Name                  | Example                                               | Notes                                                        |
 | -----------------------| -------------------------------------------------------| --------------------------------------------------------------|
-| `TF_BACKEND_BUCKET`   | `yourorg-cloudflare-platform-tfstate`                 | R2 bucket holding state, see [Remote state](#remote-state).  |
+| `TF_BACKEND_BUCKET_PREFIX` | `yourorg-tfstate`                                | Name prefix of the per-scope state buckets, see [A state bucket per scope](#a-state-bucket-per-scope). Set this or `TF_BACKEND_BUCKET`, never both. |
+| `TF_BACKEND_BUCKET`   | `yourorg-cloudflare-platform-tfstate`                 | One R2 bucket holding every scope's state. Only for an account tree with a single scope. |
 | `TF_BACKEND_ENDPOINT` | `https://<state-account-id>.r2.cloudflarestorage.com` | S3-compatible R2 endpoint.                                   |
 | `MODULES_APP_ID`      | `1234567`                                             | App ID of the modules-reader GitHub App below. Not a secret. Only for private module forks. |
 
@@ -286,8 +490,8 @@ it alone.
 
 | Name                      | Notes                                                                            |
 | ---------------------------| ----------------------------------------------------------------------------------|
-| `R2_ACCESS_KEY_ID`        | R2 API token, **Object Read & Write on this bucket only**.                       |
-| `R2_SECRET_ACCESS_KEY`    | Its secret.                                                                      |
+| `R2_ACCESS_KEY_ID`        | **Only with `TF_BACKEND_BUCKET`.** R2 API token, Object Read & Write on the shared bucket only. It reaches every scope's state. With `TF_BACKEND_BUCKET_PREFIX` this must not exist at repository level: each scope's environments hold their own, set by `bootstrap-state-backend.sh`, and a run fails while a repository-level one is present. |
+| `R2_SECRET_ACCESS_KEY`    | Its secret. Same rule.                                                           |
 | `MODULES_APP_PRIVATE_KEY` | The modules-reader App's private key, PEM including the header and footer lines. Only for private module forks. |
 
 ### Reading the private modules repository
@@ -334,13 +538,30 @@ whoever last edited it remembered to make it.
 
 ### Environments
 
-Per account: **one plan environment, one apply environment per layer, and
-`<account>-tags-apply`** for the [resource tags](#resource-tags) job - two more
-environments than there are directories under `deployment/layers/`. Create
-`<account>-plan` by hand;
+Per scope: **one plan environment and one apply environment per layer that runs
+there**, plus one **`<account>-tags-apply`** per account for the
+[resource tags](#resource-tags) job. The platform scope uses `<account>-plan`
+and `<account>-<layer>-apply`; an environment folder uses `<account>-<env>-plan`
+and `<account>-<env>-<layer>-apply`. Create the plan environments by hand;
 [`bootstrap-environments.sh`](../scripts/bootstrap-environments.sh) creates the
-rest with a `main`-only branch policy: every `<account>-<layer>-apply` with its
-reviewer gate, and `<account>-tags-apply` without one.
+rest with a `main`-only branch policy: an apply environment with its reviewer
+gate for every `<layer>.tfvars` in the tree, and `<account>-tags-apply` without
+one. `ONLY_SCOPE=dev` limits it to one environment, which is how dev gets
+different reviewers from prod. It refuses to run while a platform-only layer's
+tfvars sits in an environment folder, a single-folder layer's tfvars sits in two
+folders of one account, or while a repository-level
+`CLOUDFLARE_API_TOKEN` exists (that would hide a token-less environment from the
+state-forget/unlock check).
+
+Separate environments per scope are what keep dev and prod apart: different
+reviewers, different tokens, different `TF_VAR_` secrets, and with
+`TF_BACKEND_BUCKET_PREFIX` different state buckets and R2 keys
+([`bootstrap-state-backend.sh`](../scripts/bootstrap-state-backend.sh) sets
+those, in the plan environment and every apply environment of the scope). The table below shows
+the platform names for `account_a`. A layer in `account_a/prod/` uses the same
+token scope in `account_a-prod-<layer>-apply`, with a token of its own
+(`TOKEN_ENVIRONMENT=prod` with `bootstrap-account-tokens.sh`; add
+`TOKEN_ACCOUNT=account_a` to mint only the tokens that folder's layers use).
 [VARIABLES_AND_SECRETS.md](../../VARIABLES_AND_SECRETS.md) lists every value each
 one needs.
 
@@ -373,15 +594,23 @@ one needs.
 | `account_a-d1-apply`                 | **required** | `D1:Edit` at account scope, and nothing else. The widest grant its size suggests: it carries query execution over the D1 REST API, which is what the post-apply migrations step uses and also what lets the token read or rewrite any database in the account |
 | `account_a-tags-apply`               | none         | Resource Tagging write at account scope, plus zone scope for zone tags, and nothing else. Used by the `resource tags` job, not by a layer. The groups are in beta and not in Cloudflare's published list, so `bootstrap-account-tokens.sh` finds them by name - and never takes `Access: Tags`, a different feature |
 
-…and the same for `account_b`. Each token is scoped to **one account and one
-layer**: the scopes are the ones documented in each layer's `providers.tf` where it carries them, and
+…and the same for `account_b` and for each environment folder. Each token is scoped to **one account and one
+layer**, and each scope holds its own: the scopes are the ones documented in each layer's `providers.tf` where it carries them, and
 splitting them is the reason the layers were split in the first place. A WAF
 token cannot delete a zone.
 
-`state-forget.yml` and `state-unlock.yml` run in the same
-`<account>-<layer>-apply` environment, purely to borrow its reviewer gate. They
-do not read `CLOUDFLARE_API_TOKEN` - it is absent from their `env` blocks - so
-adding a layer needs no new environment for them.
+`state-forget.yml` and `state-unlock.yml` take the same `account`,
+`environment` and `layer` inputs (`environment` defaults to `platform`, and an
+empty value means `platform` too) and run in that scope's apply environment for
+the layer, purely to borrow its reviewer gate. A secret-less `check` job runs
+first and refuses the run before any environment is entered unless `confirm`
+equals the layer, the account and layer exist, and `environment` is `platform`
+or an existing environment folder (never `all`). It also refuses a platform-only
+layer in an environment. The job itself then refuses to touch state if the apply environment
+holds no `CLOUDFLARE_API_TOKEN`: GitHub creates a missing environment on first
+use with no reviewers, and that must not be enough to run `state rm` or release
+a lock. They check only that the token is set and never put it in a step's
+environment, so adding a layer needs no new environment for them.
 
 Every run checks the token's shape before `terraform init` - see "Check the API
 token is a well-formed bearer credential" in
@@ -401,8 +630,8 @@ anywhere it may have been line-wrapped.
 cannot read or write a single object. Object access goes through an R2 access
 key, which is a separate S3 credential that this repository deliberately never
 creates or holds - see [../../deployment/README.md](../../deployment/README.md).
-The exception is `R2_ACCESS_KEY_ID` below, which is scoped to the state bucket
-alone.
+The exception is `R2_ACCESS_KEY_ID`, the state backend's key, which is scoped
+to one state bucket alone.
 
 The `account_governance` token deserves separate thought. `Account Settings:Edit`
 is what invites members and creates user groups, which makes it the only token in
@@ -481,8 +710,8 @@ without a single policy diff. Give it the same reviewer list as `zerotrust` and
 
 The `zerotrust` layer takes one secret: **`TF_VAR_IDENTITY_PROVIDER_SECRETS`**,
 a JSON object of OAuth client secrets keyed the same way as the
-`identity_providers` map, exported as `TF_VAR_identity_provider_secrets` for the
-run. It belongs in the **`<account>-plan`** environment, not `zerotrust`'s apply
+`identity_providers` map, exported as `TF_VAR_identity_provider_secrets` for
+`zerotrust` runs only; no other layer's plan sees it. It belongs in the **`<account>-plan`** environment, not `zerotrust`'s apply
 one: the plan step is what reads it, and apply runs the saved plan without
 re-reading `TF_VAR_`.
 
@@ -685,7 +914,7 @@ How the issue behaves, so nobody is alerted every night for the same thing:
 The issue carries resource addresses and actions only, like the plan summary.
 Addresses include `for_each` keys such as zone names and record keys, so the
 issue is as visible as the repository is. Attribute-level detail stays in the
-run's `tfplan-<account>-<layer>-*` artifacts, kept for 3 days.
+run's `tfplan-<account>[-<env>]-<layer>-*` artifacts, kept for 3 days.
 
 ### Getting it to a person
 
@@ -716,15 +945,14 @@ integration can watch the `drift-detection` label instead.
 - **If the run itself breaks** before it knows what to plan, there is no report
   and no issue. GitHub emails a failed scheduled run to whoever last edited the
   `cron` line, so that person hears about it.
-- **It shares each pair's `tf-<account>-<layer>` concurrency group, state lock
-  and plan token** with manual plans and applies. A nightly plan queues behind a
-  running plan or apply for the same pair, and `max-parallel: 2` keeps its draw on
-  the token light. GitHub keeps only one *pending* job per concurrency group and
-  cancels the older one when another queues, as it already does between
-  `terraform-plan.yml` and `terraform-apply.yml`. So if two other runs for the
-  same pair overlap 02:17 UTC, either the nightly plan (reported as not checked)
-  or a queued plan or apply job can be cancelled. Move the cron if your change
-  window overlaps it.
+- **It shares the `tf-plan-<account>-<scope>-<layer>` concurrency group, state lock
+  and plan token** with manual plans. Applies use a separate `tf-…` group, so a
+  nightly plan never cancels a queued apply; one that overlaps a running apply
+  waits up to 5 minutes for its state lock, then reports the pair as not checked.
+  `max-parallel: 2` keeps its draw on the token light. GitHub keeps only one
+  *pending* job per group and cancels the older one when another queues, so a
+  nightly plan and two manual plans of the same pair can cancel each other.
+  Move the cron if your change window overlaps it.
 - **To check now**, run it from the Actions tab. Leave `account` and `layer` at
   `all` if you want it to update the issue.
 
@@ -775,7 +1003,7 @@ Error message: operation error S3: PutObject, https response error StatusCode: 4
 api error PreconditionFailed: At least one of the pre-conditions you specified did not hold.
 Lock Info:
   ID:        0cad19f9-e895-589b-6622-33ddfc27a0ae
-  Path:      <bucket>/account_a/dns.tfstate
+  Path:      <bucket>/account_a/prod/dns.tfstate
   Operation: OperationTypePlan
   Who:       runner@<runner host>
   Version:   1.14.6
@@ -804,17 +1032,32 @@ interrupted apply got; the plan does.
 
 ## Adding an account or a layer
 
-Adding an **account**: create `deployment/accounts/<name>/`, create
-`<name>-plan` by hand, then re-run
+Adding an **account**: create `deployment/accounts/<name>/` with its platform
+files and an environment folder per environment, create `<name>-plan` and each
+`<name>-<env>-plan` by hand, then re-run
 [`bootstrap-environments.sh`](../scripts/bootstrap-environments.sh) for the
-`<name>-<layer>-apply` ones and `<name>-tags-apply`, and give each its own
-scoped token. No workflow edit. Give it a `tags.tfvars` too, or its resources
+apply environments and `<name>-tags-apply`, and give each its own
+scoped token. With a state bucket per scope, then run
+[`bootstrap-state-backend.sh`](../scripts/bootstrap-state-backend.sh) with
+`ONLY_ACCOUNT=<name>` for its buckets and R2 keys. No workflow edit. Give each folder a `tags.tfvars` too, or its resources
 carry only the `managed-by` and `layer` tags.
 
+Adding an **environment**: create `deployment/accounts/<account>/<env>/` with
+`zones.tfvars` and the `<layer>.tfvars` files it needs, create
+`<account>-<env>-plan` by hand, then run `bootstrap-environments.sh` with
+`ONLY_SCOPE=<env>`, `bootstrap-account-tokens.sh` with
+`TOKEN_ENVIRONMENT=<env>`, and with a state bucket per scope
+`bootstrap-state-backend.sh` with `ONLY_SCOPE=<env>`. No workflow edit.
+
 Adding a **layer**: create `deployment/layers/<product>/`, add
-`accounts/*/<product>.tfvars`, and create a `<account>-<product>-apply`
-environment per account (`ONLY_LAYER=<product>` with
-`bootstrap-environments.sh`) holding its own token. If the layer takes a
+`<product>.tfvars` to each account folder or environment folder that should run
+it, and create its apply environment in each (`ONLY_LAYER=<product>` with
+`bootstrap-environments.sh`) holding its own token. With a state bucket per
+scope the new environment also needs the scope's R2 keys:
+`bootstrap-state-backend.sh` with `ROTATE=1`. A layer that owns an
+account-wide singleton also gets a `scope.tf` declaring
+`deployment_scope = "platform"`, or `"single"` if it needs an environment's
+zones. If the layer takes a
 `TF_VAR_` secret, add a conditional export for it to the plan step in
 [`_terraform-run.yml`](_terraform-run.yml).
 

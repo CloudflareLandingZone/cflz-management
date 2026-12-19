@@ -9,9 +9,11 @@
 # base URL, create the token its callers authenticate with, or store the BYOK
 # provider keys a gateway spends on.
 #
-# Config files:
-#   accounts/<account>/account.tfvars    - the account ID, shared with every layer
-#   accounts/<account>/ai_gateway.tfvars - the gateways, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars    - the account ID, shared with every layer
+#   ai_gateway.tfvars - the gateways, consumed only here
 
 variable "cloudflare_account_id" {
   type        = string
@@ -56,8 +58,8 @@ variable "ai_gateways" {
     - `spend_limits`        - (Optional) rule ID => { limit (USD), window, ... }.
     - `routes`              - (Optional) route name => { elements }.
 
-    Every field is described in full on the matching variable of
-    modules/ai_gateway, which is where it is validated.
+    Every field is described in full, and validated, on the matching variable
+    of the lz-ai-gateway module.
 
     A NEW GATEWAY MAY NEED TWO APPLIES
     Cloudflare's create call does not take dlp_policies, guardrails or
@@ -141,10 +143,10 @@ variable "ai_gateway_import_keys" {
     create: keys from ai_gateways. The import uses that entry's gateway_id,
     since a gateway's ID is its name. See imports.tf.
 
-    Set per account, in ai_gateway.tfvars: this layer's code is shared by every
-    account, so an adoption written into imports.tf itself would be attempted
-    in all of them. An entry is a no-op once the gateway is in state, and can
-    be removed after the apply that adopts it.
+    Set in the ai_gateway.tfvars that declares the gateway: this layer's code is
+    shared by every folder that runs it, so an adoption written into imports.tf
+    itself would be attempted in all of them. An entry is a no-op once the
+    gateway is in state, and can be removed after the apply that adopts it.
   EOT
   type        = set(string)
   default     = []
@@ -164,7 +166,7 @@ variable "ai_gateway_route_import_ids" {
     - `route`   - The route's name, a key in that gateway's routes.
     - `id`      - The route's existing generated ID, not its name.
 
-    Set per account, in ai_gateway.tfvars, for the same reason as
+    Set in ai_gateway.tfvars, for the same reason as
     ai_gateway_import_keys. Read imports.tf first: a route whose elements
     differ from the dashboard's must not be adopted.
   EOT

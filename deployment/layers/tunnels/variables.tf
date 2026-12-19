@@ -1,9 +1,11 @@
 # Layer tunnels - inputs.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars   - the zone inventory, for public hostnames
-#   accounts/<account>/tunnels.tfvars - tunnels, Mesh nodes, virtual networks and routes
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   zones.tfvars   - the zone inventory, for public hostnames
+#   tunnels.tfvars - tunnels, Mesh nodes, virtual networks and routes
 
 variable "cloudflare_account_id" {
   type        = string
@@ -21,14 +23,11 @@ variable "zones" {
     given, so the keys mean the same thing in both.
 
     This layer does not create zones. It looks up only the zones a public
-    hostname actually references, to get their IDs (see zone_lookup.tf), which
-    keeps the two layers' states independent.
+    hostname references, to get their IDs (see zone_lookup.tf).
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) Unused here, and declared only so that the shared
-                      inventory file can carry it for the layers that do gate on
-                      it. Terraform rejects a .tfvars attribute the variable type
-                      does not declare.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -272,10 +271,10 @@ variable "tunnel_virtual_networks" {
                              recreates it, and every route scoped to it with it.
     - `comment`            - (Optional) Free text.
     - `is_default_network` - (Optional) Make this the network a WARP client uses
-                             unless its profile says otherwise. At most one, and
-                             think before setting it: taking the role from the
-                             built-in network changes where every unscoped route
-                             resolves, for every user at once.
+                             unless its profile says otherwise. At most one.
+                             Taking the role from the built-in network changes
+                             where every unscoped route resolves, for every user
+                             at once.
   EOT
   type = map(object({
     name               = string
@@ -431,8 +430,7 @@ variable "allow_public_tunnel_route_prefixes" {
 
     A private network route is for RFC 1918, RFC 6598 or IPv6 unique-local
     ranges. A public range here pulls traffic for somebody else's address space
-    down a connector, which is either a typo or an egress design that deserves
-    its own pull request. Left false, the plan fails naming the route. The
+    down a connector. Left false, the plan fails naming the route. The
     default route has its own gate, allow_default_tunnel_route, and is not
     reported twice.
   EOT

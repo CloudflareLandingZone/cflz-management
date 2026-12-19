@@ -4,10 +4,9 @@
 #     -var-file=../../accounts/account_a/account.tfvars \
 #     -var-file=../../accounts/account_a/lists.tfvars
 #
-# A list here is an empty named container until something references it. The WAF
-# rule that reads the blocklist below is the `block_listed_ips` baseline, selected
-# in waf.tfvars - the two are joined only by the name matching, so changing one
-# means changing the other.
+# A list has no effect until a rule references it. The blocklist below is read by
+# the `block_listed_ips` WAF baseline, selected in an environment's waf.tfvars.
+# They are joined only by name, so renaming one means changing the other.
 
 account_lists = {
   global_ip_blocklist = {

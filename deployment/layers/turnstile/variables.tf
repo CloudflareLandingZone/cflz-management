@@ -1,15 +1,12 @@
 # Layer turnstile - inputs.
 #
-# Cloudflare Turnstile widgets: the CAPTCHA replacement embedded in a form, and
-# the secret its backend validates the resulting token with. Account-scoped and
-# attached to no zone, so this layer holds its own state and reads nothing else.
+# Cloudflare Turnstile widgets. Account-scoped and attached to no zone.
 #
-# It creates widgets. It does not embed a sitekey in a page, configure a secret
-# in a backend, or know whether either has been done.
-#
-# Config files:
-#   accounts/<account>/account.tfvars   - the account ID, shared with every layer
-#   accounts/<account>/turnstile.tfvars - the widgets, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars   - the account ID, shared with every layer
+#   turnstile.tfvars - the widgets, consumed only here
 
 variable "cloudflare_account_id" {
   type        = string
@@ -23,14 +20,11 @@ variable "cloudflare_account_id" {
 
 variable "turnstile_widgets" {
   description = <<-EOT
-    Turnstile widgets, keyed by a logical key. The key is the handle every output
-    is keyed by and what a state address is built from, so renaming one destroys
-    and recreates the widget - which issues a new sitekey. Do not rename keys.
+    Turnstile widgets, keyed by a logical key. The key is part of the state
+    address: renaming one recreates the widget with a new sitekey.
 
     - `name`            - Label shown in the Cloudflare dashboard. Must be unique
-                          within this file: the dashboard shows the name and not what
-                          embeds the sitekey, so two widgets called the same thing
-                          cannot be told apart when one of them breaks.
+                          within this file.
     - `domains`         - Hostnames the widget may run on. A hostname covers itself
                           and every subdomain, so "example.com" also serves
                           "www.example.com"; listing "www.example.com" does NOT serve
@@ -54,12 +48,10 @@ variable "turnstile_widgets" {
                           replaces the widget and issues a new sitekey.
 
     A REPLACEMENT IS AN OUTAGE
-    Updating a widget in place - hostnames, mode, branding - keeps the sitekey,
-    so live pages keep working. Replacing one issues a new sitekey while every
-    page still carries the old one, and every challenge on those pages fails
-    until they are redeployed. Terraform cannot see that, because it does not
-    manage the pages. Read any plan on this layer for "must be replaced" before
-    approving it, and treat a widget key rename the same way.
+    In-place updates (hostnames, mode, branding) keep the sitekey. A replacement
+    or key rename issues a new one, and every challenge on pages still carrying
+    the old sitekey fails until they are redeployed. Check plans on this layer
+    for "must be replaced" before approving.
   EOT
 
   type = map(object({
@@ -86,10 +78,8 @@ variable "turnstile_widget_import_ids" {
     create: a key from turnstile_widgets => that widget's existing sitekey. See
     imports.tf.
 
-    Set per account, in turnstile.tfvars: this layer's code is shared by every
-    account, so an adoption written into imports.tf itself would be attempted
-    in all of them. An entry is a no-op once the widget is in state, and can be
-    removed after the apply that adopts it.
+    Set in the turnstile.tfvars that declares the widget. An entry is a no-op
+    once the widget is in state, and can be removed after the apply that adopts it.
   EOT
   type        = map(string)
   default     = {}

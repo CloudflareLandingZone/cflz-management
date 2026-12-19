@@ -4,8 +4,8 @@
 #
 # Reads from the environment:
 #   MATRIX                 the pairs that were meant to be planned, as tf-matrix.sh
-#                          emits them: [{"account":"account_a","layer":"zones"}, ...]
-#   RESULTS_DIR            directory of <account>--<layer>.json results written by
+#                          emits them: [{"account":"account_a","scope":"prod","layer":"zones",...}, ...]
+#   RESULTS_DIR            directory of <account>--<scope>--<layer>.json results written by
 #                          _terraform-run.yml (default drift-results).
 #   MANAGE_ISSUE           "true" => open, update or close the issue. Anything else
 #                          => job summary only.
@@ -58,15 +58,15 @@ fi
 # as loudly as drift rather than being taken for clean.
 pairs="$(jq -c -n --argjson m "$MATRIX" --slurpfile r "$tmp/results.json" '
   [ $m[] as $p
-    | ([$r[0][] | select(.account == $p.account and .layer == $p.layer)] | first) as $x
+    | ([$r[0][] | select(.account == $p.account and .scope == $p.scope and .layer == $p.layer)] | first) as $x
     | if $x == null then
-        {account: $p.account, layer: $p.layer, status: "unchecked", outside: [], planned: []}
+        {account: $p.account, scope: $p.scope, layer: $p.layer, status: "unchecked", outside: [], planned: []}
       elif (($x.outside | length) + ($x.planned | length)) > 0 then
         $x + {status: "drift"}
       else
         $x + {status: "clean"}
       end
-  ] | sort_by(.account, .layer)')"
+  ] | sort_by(.account, .scope, .layer)')"
 
 total=$(jq 'length' <<<"$pairs")
 drifted=$(jq '[.[] | select(.status == "drift")] | length' <<<"$pairs")
@@ -76,7 +76,7 @@ echo "pairs=$total drift=$drifted unchecked=$unchecked clean=$clean"
 
 # The fingerprint covers what needs a human, not when it was seen, so the same
 # drift two nights running hashes the same.
-fingerprint="$(jq -c '[.[] | select(.status != "clean") | {account, layer, status, outside, planned}]' <<<"$pairs" \
+fingerprint="$(jq -c '[.[] | select(.status != "clean") | {account, scope, layer, status, outside, planned}]' <<<"$pairs" \
   | sha256sum | cut -c1-16)"
 
 checked_at="$(date -u '+%Y-%m-%d %H:%M UTC')"
@@ -91,7 +91,7 @@ render_details() {
          then "\n- _... and \(($list | length) - $max) more, listed in the plan artifact._"
          else "" end);
     .[] | select(.status != "clean")
-    | "### `\(.account)` / `\(.layer)`\n\n"
+    | "### `\(.account)` / `\(.scope)` / `\(.layer)`\n\n"
       + (if .status == "unchecked" then
            "The plan did not finish, so this pair was **not checked**. Open the run for the failing job.\n"
          else
@@ -111,16 +111,16 @@ render_body() { # <with details: true|false>
     echo "## Cloudflare is out of step with \`main\`"
     echo
     [[ -n "$MENTION" ]] && { echo "$MENTION"; echo; }
-    echo "The nightly read-only plan found **${drifted}** account/layer pair(s) drifted and **${unchecked}** it could not check, out of ${total}."
+    echo "The nightly read-only plan found **${drifted}** run(s) (account / scope / layer) drifted and **${unchecked}** it could not check, out of ${total}."
     echo
     echo "Last checked: ${checked_at}, [run]($RUN_URL)."
     echo
-    echo "| Account | Layer | Changed outside Terraform | An apply would change |"
-    echo "|---|---|---|---|"
+    echo "| Account | Scope | Layer | Changed outside Terraform | An apply would change |"
+    echo "|---|---|---|---|---|"
     jq -r '.[] | select(.status != "clean")
       | if .status == "unchecked"
-        then "| `\(.account)` | `\(.layer)` | **not checked** | **not checked** |"
-        else "| `\(.account)` | `\(.layer)` | \(.outside | length) | \(.planned | length) |"
+        then "| `\(.account)` | `\(.scope)` | `\(.layer)` | **not checked** | **not checked** |"
+        else "| `\(.account)` | `\(.scope)` | `\(.layer)` | \(.outside | length) | \(.planned | length) |"
         end' <<<"$pairs"
     echo
     if [[ "$1" == true ]]; then
@@ -133,13 +133,13 @@ render_body() { # <with details: true|false>
     cat <<'EOF'
 ### What to do
 
-- **Changed outside Terraform, and it should stay:** put the change into the account's `.tfvars`, merge it, then run Terraform Apply for that pair.
+- **Changed outside Terraform, and it should stay:** put the change into the `.tfvars` of that account folder or environment folder, merge it, then run Terraform Apply for that pair.
 - **Changed outside Terraform, and it should not have been:** run Terraform Apply for that pair. Its plan reverts the change, and waits for approval like any other.
 - **Not expected, and in WAF, DNS, Access or Gateway:** treat it as a possible security incident first. Check the Cloudflare audit log for who made it.
 - **Only "an apply would change":** code was merged and never applied. Apply it, or revert the merge.
 - **Not checked:** read the failing job. Usual causes are an expired plan token, a lock left by a cancelled run (State Unlock) or a zone merged but not yet applied.
 
-Attribute values are not posted here. The full plan for each pair is the `tfplan-<account>-<layer>-*` artifact on the run, kept for 3 days. A clean full run closes this issue.
+Attribute values are not posted here. The full plan for each pair is the `tfplan-<account>[-<env>]-<layer>-*` artifact on the run, kept for 3 days. A clean full run closes this issue.
 EOF
     echo
     echo "<!-- drift-fingerprint: ${fingerprint} -->"
@@ -154,7 +154,7 @@ fi
 # The job summary gets the report every time, whether or not the issue moves.
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   if (( drifted + unchecked == 0 )); then
-    echo "### No drift. All ${total} account/layer pairs match \`main\`." >>"$GITHUB_STEP_SUMMARY"
+    echo "### No drift. All ${total} runs match \`main\`." >>"$GITHUB_STEP_SUMMARY"
   else
     printf '%s\n' "$body" >>"$GITHUB_STEP_SUMMARY"
   fi
@@ -168,9 +168,8 @@ fi
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required to manage the issue}"
 gh_repo=(--repo "$GITHUB_REPOSITORY")
 
-# Create the label if it is missing. A failure here is only a label that
-# already exists or cannot be created; the list below fails loudly if it is
-# something worse, rather than this run opening a duplicate issue.
+# Failure ignored (usually the label exists); the issue list below fails loudly
+# on anything worse, so no duplicate issue is opened.
 gh label create "$LABEL" "${gh_repo[@]}" --color B60205 \
   --description "Opened and closed by drift-detection.yml" >/dev/null 2>&1 || true
 
@@ -192,7 +191,7 @@ if (( drifted + unchecked == 0 )); then
     exit 0
   fi
   gh issue close "$number" "${gh_repo[@]}" --reason completed \
-    --comment "All ${total} account/layer pairs match \`main\` again as of ${checked_at} ([run]($RUN_URL)). Closing."
+    --comment "All ${total} runs match \`main\` again as of ${checked_at} ([run]($RUN_URL)). Closing."
   echo "Closed #$number: drift cleared."
   exit 0
 fi

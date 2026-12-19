@@ -1,16 +1,14 @@
 # Layer waf - platform baseline. Auto-loaded from this directory.
 #
-# Global policy, customer-agnostic. Per-account values (real corporate egress
-# ranges, regulatory geoblocks) belong in accounts/<account>/waf.tfvars, which is
-# passed later and therefore wins.
+# Global policy, customer-agnostic. Customer values (real corporate egress
+# ranges, regulatory geoblocks) belong in the waf.tfvars of the folder the layer
+# runs in, which overrides this file.
 #
 # Committed: contains no account IDs, tokens or customer names.
 
 # Paths the block_admin_from_untrusted and log_trusted_admin_access baseline rules
 # treat as administrative. Matched with `contains`, so "/admin" also covers
-# "/admin/config".
-
-# NOTE: Add your own admin paths here
+# "/admin/config". Add your own admin paths here.
 waf_admin_paths = [
   # Generic
   "/admin",
@@ -21,22 +19,21 @@ waf_admin_paths = [
   "/wp-login.php",
   "/wp-admin",
 
-  # Typical Login Points - Recommend to adjust if needed / note this will autoblock login paths if not on trusted IPs (Not useful if being deployed to public website)
+  # Login routes: blocked for any source outside waf_trusted_ip_ranges, so
+  # remove these for a public-facing site.
   "/user/login",
   "/user/password",
   "/user/register",
 ]
 
-# Deliberately empty. Populate per account with the real corporate egress ranges; not here.
+# Deliberately empty. Set the real corporate egress ranges in waf.tfvars, not here.
 waf_trusted_ip_ranges = []
 
 # Platform geoblock list for the geoblock_countries baseline rule. It blocks
-# nothing on its own: a policy must select that rule. An account that sets its
-# own waf_blocked_countries replaces this list outright rather than merging.
+# nothing on its own: a policy must select that rule. A waf.tfvars that sets
+# its own waf_blocked_countries replaces this list outright rather than merging.
 #
-# A dynamic control, not a fixed list. Review it regularly against concentrated
-# cybercriminal activity, current geopolitical tensions and active conflicts,
-# and data from global threat intelligence partners.
+# Review it regularly against threat intelligence and current conflicts.
 #
 # Last reviewed: November 2026.
 waf_blocked_countries = [
@@ -68,7 +65,7 @@ bot_traffic_min_tier = "pro"
 
 # Lowest plan allowed to carry managed rulesets. Pro is Cloudflare's published
 # floor for both the Cloudflare Managed Ruleset and the OWASP Core Ruleset.
-# Raise it only if your account's entitlement genuinely differs.
+# Change it only if your account's entitlement differs.
 managed_rules_min_tier = "pro"
 
 # OWASP tuning for Managed Ruleset
@@ -76,15 +73,17 @@ waf_owasp_paranoia_level  = 1
 waf_owasp_score_threshold = 40
 
 # Deliberately empty. The routes that accept HTML depend on the application, so
-# set them per account next to the hostnames that use them.
+# set them in waf.tfvars next to the hostnames that use them.
 waf_html_submission_paths = []
 
 # Cloudflare Managed rules skipped by html_submission. Empty until Security
 # Events shows one blocking a legitimate submission; rule IDs are global, so an
-# ID added here applies to every account.
+# ID added here applies everywhere this layer runs.
 waf_html_submission_skip_rule_ids = []
 
-# Account-level WAF. Off by default
+# Account-level WAF. Off by default. Turn it on in one folder per account only:
+# the account has one entry-point ruleset, and two states owning it overwrite
+# each other's rules on alternate applies.
 account_waf_enabled = false
 
 # Platform baseline enforced on every Enterprise zone once enabled.

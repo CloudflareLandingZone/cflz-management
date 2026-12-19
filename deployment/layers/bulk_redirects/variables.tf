@@ -1,29 +1,26 @@
 # Layer bulk_redirects - inputs.
 #
 # Cloudflare Bulk Redirects: the account's redirect lists and the single
-# entry-point ruleset that switches them on. Holds its own state, so an apply
-# here can never propose destroying a zone.
+# entry-point ruleset that switches them on.
 #
-# Config files:
-#   accounts/<account>/account.tfvars         - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars           - the zone inventory, shared with every layer
-#   accounts/<account>/bulk_redirects.tfvars  - the lists and rules, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder. Keep bulk_redirects.tfvars in one folder per account: the account has
+# one redirect entry-point ruleset, and two states holding it overwrite each
+# other's rules.
+#   account.tfvars         - the account ID, shared with every layer
+#   zones.tfvars           - the zone inventory, shared with every layer
+#   bulk_redirects.tfvars  - the lists and rules, consumed only here
 #
 # WHERE THE REDIRECT DATA LIVES
-# Not here, and not in an account tree. A list's rows are data: a real table runs
-# to tens or hundreds of thousands of them, Cloudflare replaces the whole list on
-# every write, and Terraform would hold each row in state and re-plan all of them
-# on every run. This layer creates the list and the rule; the pipeline loads the
-# rows with a PUT to /accounts/<account>/rules/lists/<list_id>/items, against the
-# list_id this layer outputs.
+# Not in Terraform. Cloudflare replaces the whole list on every write, so
+# Terraform would hold every row in state and re-plan all of them on every run.
+# This layer creates the list and the rule; the pipeline loads the rows with a
+# PUT to /accounts/<account>/rules/lists/<list_id>/items, against the list_id
+# this layer outputs.
 #
-# Inline `items` exist for the small case - a dozen vanity URLs - and are gated
-# behind `manage_items` so that "Terraform owns these rows" is always a decision
-# somebody made rather than a side effect of pasting data in.
-#
-# This layer resolves nothing through the Cloudflare API, so it plans offline
-# against every account on every push. Every guardrail below can be made to fire
-# in CI without credentials.
+# Inline `items` are for small lists, such as a dozen vanity URLs, and require
+# `manage_items = true`.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -40,19 +37,12 @@ variable "zones" {
     Zone inventory: logical key => domain name. The same file the zones layer is
     given, so the keys mean the same thing in both.
 
-    This layer creates no zone and looks none up - Bulk Redirects need no zone ID.
-    The inventory is used to check that a hostname this layer redirects is one the
-    account actually serves. A row whose source hostname sits in no zone here is
-    accepted by Cloudflare and never matches a request, which is a failure mode
-    with no symptom other than the redirect not happening.
+    Used only to check that each hostname this layer redirects is one the account
+    serves. Cloudflare accepts a row for any other hostname, and it never matches.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) The zone's Cloudflare rate plan. Unused by this
-                      layer, and declared only so that the shared inventory file
-                      can carry it for the zones and waf layers, which do gate on
-                      it. Terraform rejects a .tfvars attribute that the variable
-                      type does not declare, so omitting it here would break
-                      every layer's run rather than just this one's.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -92,10 +82,8 @@ variable "bulk_redirect_lists" {
                                  and no query string (Cloudflare matches up to
                                  the "?" only).
       - `target_url`           - a FULL URL, e.g. "https://www.example.com/new".
-                                 Bulk Redirects do not resolve a relative target
-                                 against the request; a Worker doing this job
-                                 does, which is the thing that catches people out
-                                 when migrating one to the other.
+                                 Unlike a Worker, Bulk Redirects do not resolve a
+                                 relative target against the request.
       - `status_code`          - 301, 302, 307 or 308. Falls back to
                                  `var.default_status_code`.
       - `preserve_query_string` - carry the incoming query to the target. Falls
@@ -135,7 +123,7 @@ variable "bulk_redirect_lists" {
 
   validation {
     condition     = length(distinct([for list in var.bulk_redirect_lists : lower(list.name)])) == length(var.bulk_redirect_lists)
-    error_message = "Two bulk_redirect_lists entries share a name. A list name is unique within an account, and it is what a rule expression resolves - the second would adopt or fight over the first's list."
+    error_message = "Two bulk_redirect_lists entries share a name. A list name must be unique within an account."
   }
 }
 
@@ -147,19 +135,17 @@ variable "bulk_redirect_rules" {
 
     - `list_key`        - a key from `var.bulk_redirect_lists`.
     - `description`     - shown against the rule in the dashboard.
-    - `enabled`         - (Optional) false leaves the rule in place and inert.
-                          That is how a list is taken out of service without
-                          deleting its rows, and how a migration is rolled back in
-                          one apply.
+    - `enabled`         - (Optional) false leaves the rule in place and inert,
+                          taking the list out of service without deleting its
+                          rows.
     - `scope_zone_keys` - (Optional) keys from `var.zones`. Restricts the rule to
                           those zones - each apex and its subdomains.
     - `scope_hostnames` - (Optional) exact hostnames to restrict the rule to.
 
     SCOPING
-    Every row carries its own hostname, so an unscoped rule is correct and is the
-    normal configuration. Scope matters when one account holds several brands: it
-    means a wrong row loaded into one brand's list cannot redirect another brand's
-    traffic. On a single-brand account it buys nothing.
+    Every row carries its own hostname, so an unscoped rule is the normal
+    configuration. Scoping stops a wrong row in one brand's list redirecting
+    another brand's traffic when one account holds several brands.
 
     A list with no rule here is inert - it holds rows, costs list quota and
     redirects nothing. `var.allow_unreferenced_lists` decides whether that fails
@@ -182,7 +168,7 @@ variable "bulk_redirect_rules" {
 
   validation {
     condition     = length(distinct([for rule in var.bulk_redirect_rules : rule.list_key])) == length(var.bulk_redirect_rules)
-    error_message = "Two bulk_redirect_rules entries reference the same list. Cloudflare stops at the first rule that redirects, so the second could only fire for traffic the first did not match - which, for the same list, is nothing."
+    error_message = "Two bulk_redirect_rules entries reference the same list. Cloudflare stops at the first rule that redirects, so the second would never match."
   }
 }
 
@@ -193,14 +179,9 @@ variable "default_manage_items" {
   description = <<-EOT
     Whether a list that says nothing about it has its rows owned by Terraform.
 
-    False is the right fleet default. A Bulk Redirect List is a data store:
     Cloudflare replaces the whole list on every write, so managed rows are in
-    state, in every plan and in every apply. Terraform owns the container and the
-    rule; the pipeline loads the rows.
-
-    A list opts in with `manage_items = true` when its rows genuinely belong in a
-    pull request - a handful of vanity URLs, a campaign redirect somebody needs to
-    see reviewed.
+    state, in every plan and in every apply. A list opts in with
+    `manage_items = true` when its rows belong in a pull request.
   EOT
 }
 
@@ -210,10 +191,8 @@ variable "default_status_code" {
   description = <<-EOT
     Status code given to any row that names none.
 
-    301 matches Cloudflare's own default and is what a permanent site migration
-    wants. It is also close to irreversible in practice: browsers cache a 301
-    aggressively and will not re-request the old URL for a long time, so a wrong
-    301 outlives the fix. Use 302 while a migration is still being proven.
+    301 matches Cloudflare's own default. Browsers cache a 301 hard, so a wrong
+    one outlives the fix; use 302 while a migration is still being proven.
   EOT
 
   validation {
@@ -229,11 +208,9 @@ variable "default_preserve_query_string" {
     Whether a row that says nothing about it carries the incoming query string to
     its target.
 
-    Cloudflare's own default is false. True is the better fleet default: a visitor
-    arriving with `?utm_source=...` on an old URL loses the attribution entirely
-    if the query is dropped, and the campaign it came from is what usually
-    surfaces the broken link in the first place. A row whose target needs its own
-    fixed query string turns it off.
+    Cloudflare's own default is false. True keeps parameters such as
+    `?utm_source=...` across the redirect. A row whose target needs its own fixed
+    query string turns it off.
   EOT
 }
 
@@ -268,10 +245,9 @@ variable "max_bulk_redirect_lists" {
   description = <<-EOT
     How many Bulk Redirect Lists this account may declare.
 
-    25 is the Enterprise default quota. The check exists because Cloudflare
-    enforces it at apply time, list by list: an over-quota plan applies cleanly up
-    to the limit and then fails, leaving some lists created, some not, and the
-    ruleset referencing a list that does not exist.
+    25 is the Enterprise default quota. Cloudflare enforces it at apply time, list
+    by list, so an over-quota plan applies up to the limit and then fails, leaving
+    the ruleset referencing a list that does not exist.
 
     Contact the account team to raise the real quota before raising this.
   EOT
@@ -305,11 +281,8 @@ variable "allow_hostnames_outside_zone_inventory" {
     Whether a source hostname or a rule scope may name a host that sits in no zone
     in `var.zones`.
 
-    Cloudflare accepts such a row without complaint. It simply never matches,
-    because the request never reaches this account - so the symptom is "the
-    redirect does not work" with a list that looks correctly loaded and a rule that
-    looks correctly enabled. It is the most common way a bulk redirect migration
-    quietly does nothing.
+    Cloudflare accepts such a row, but it never matches because the request never
+    reaches this account.
 
     Left false, the plan fails naming the hostname. Turn it on where a zone is
     deliberately managed outside this Terraform and the inventory is incomplete.
@@ -323,9 +296,7 @@ variable "allow_unreferenced_lists" {
     Whether a list may exist with no rule referencing it.
 
     An unreferenced list is inert: it holds every row, counts against the account's
-    list quota, and redirects nothing. That is occasionally deliberate - a list
-    staged ahead of a cutover, or one held back after a rollback - and is
-    otherwise a rule somebody forgot to add.
+    list quota, and redirects nothing.
 
     Left false, the plan fails naming the list. A rule with `enabled = false` is
     the better way to stage or roll back, because it is visible in the dashboard

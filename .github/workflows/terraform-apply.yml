@@ -1,5 +1,11 @@
 # Apply - plan, then apply that plan after human approval. Never one without the other.
 #
+# Every stage covers both scopes: the platform layers in each account folder and
+# the workload layers in each environment folder under it (prod, dev, test).
+# Each {account, scope, layer} run has its own state, its own plan and its own
+# approval. Narrow a run with the account, environment and layer inputs - a dev
+# change is applied with environment=dev and never plans prod.
+#
 # Stages run strictly in sequence, because each tier's PLAN can depend on the previous tier's APPLY having already happened:
 #
 #   tier 1  account_governance  - account-wide permissions and resource-group
@@ -18,11 +24,15 @@
 name: Terraform Apply
 
 on:
-  # Manual only
   workflow_dispatch:
     inputs:
       account:
         description: 'Account directory name, or "all".'
+        required: false
+        default: 'all'
+        type: string
+      environment:
+        description: 'Environment folder name (prod, dev, ...), "platform" for the account folders themselves, or "all".'
         required: false
         default: 'all'
         type: string
@@ -35,14 +45,20 @@ on:
 permissions:
   contents: read
 
+# One apply per ref, account and environment. Environments have their own
+# reviewers, so a dev apply waiting on its approval must not hold prod's apply in
+# the queue, where a third dispatch would silently cancel it. Two runs that
+# overlap (environment=all next to environment=dev) are still safe: every state
+# is serialised by the job-level group in _terraform-run.yml and by its lock,
+# and a plan made stale by the other run's apply is refused at apply time.
 concurrency:
-  group: tf-apply-${{ github.ref }}
+  group: tf-apply-${{ github.ref }}-${{ inputs.account || 'all' }}-${{ inputs.environment || 'all' }}
   cancel-in-progress: false
 
 jobs:
   # ---------------------------------------------------------------------------
   discover:
-    name: select affected pairs
+    name: select runs
     runs-on: ubuntu-latest
     outputs:
       tier0: ${{ steps.select.outputs.tier0 }}
@@ -65,13 +81,22 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           FORCE_ALL: 'true'
           ONLY_ACCOUNT: ${{ inputs.account || 'all' }}
+          ONLY_SCOPE: ${{ inputs.environment || 'all' }}
           ONLY_LAYER: ${{ inputs.layer || 'all' }}
         run: bash .github/scripts/tf-matrix.sh
 
+      # In a job with no environment on purpose: the only R2 key visible here is
+      # a repository- or organisation-level one, which must not exist once each
+      # scope has its own state bucket and keys.
+      - name: Check the state backend configuration
+        env:
+          TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+          TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
+          REPO_LEVEL_R2_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' || secrets.R2_SECRET_ACCESS_KEY != '' }}
+        run: bash .github/scripts/tf-state-bucket.sh check
+
       # Accounts the resource-tags job runs for: those with a tagging layer among
-      # the selected pairs. A layer tags if it outputs resource_tags - read from
-      # the source like every other classification here, so a layer that starts
-      # tagging needs no edit to this workflow.
+      # the selected pairs. A layer tags if its source outputs resource_tags.
       - name: Select accounts to tag
         id: tags
         env:
@@ -116,12 +141,13 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: plan
       # The plan environment holds a read-only token. Planning never needs write
       # access, so the write token stays behind the approval gate below.
-      environment: ${{ matrix.account }}-plan
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      environment: ${{ matrix.target }}-plan
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
     secrets: inherit
 
   apply-tier0:
@@ -138,11 +164,12 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: apply
-      environment: ${{ matrix.account }}-${{ matrix.layer }}-apply
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
-      tags_artifact: tags__${{ matrix.account }}__${{ matrix.layer }}__${{ github.run_id }}-${{ github.run_attempt }}
+      environment: ${{ matrix.target }}-${{ matrix.layer }}-apply
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      tags_artifact: tags__${{ matrix.account }}__${{ matrix.scope }}__${{ matrix.layer }}__${{ github.run_id }}-${{ github.run_attempt }}
     secrets: inherit
 
   # TIER 2 - zones, plus every layer that touches no zone.
@@ -162,10 +189,11 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: plan
-      environment: ${{ matrix.account }}-plan
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      environment: ${{ matrix.target }}-plan
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
     secrets: inherit
 
   apply-tier1:
@@ -182,11 +210,12 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: apply
-      environment: ${{ matrix.account }}-${{ matrix.layer }}-apply
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
-      tags_artifact: tags__${{ matrix.account }}__${{ matrix.layer }}__${{ github.run_id }}-${{ github.run_attempt }}
+      environment: ${{ matrix.target }}-${{ matrix.layer }}-apply
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      tags_artifact: tags__${{ matrix.account }}__${{ matrix.scope }}__${{ matrix.layer }}__${{ github.run_id }}-${{ github.run_attempt }}
     secrets: inherit
 
   # TIER 3 - layers that need a zone to already exist.
@@ -205,10 +234,11 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: plan
-      environment: ${{ matrix.account }}-plan
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      environment: ${{ matrix.target }}-plan
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
     secrets: inherit
 
   apply-tier2:
@@ -225,11 +255,12 @@ jobs:
     uses: ./.github/workflows/_terraform-run.yml
     with:
       account: ${{ matrix.account }}
+      scope: ${{ matrix.scope }}
       layer: ${{ matrix.layer }}
       mode: apply
-      environment: ${{ matrix.account }}-${{ matrix.layer }}-apply
-      plan_artifact: tfplan-${{ matrix.account }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
-      tags_artifact: tags__${{ matrix.account }}__${{ matrix.layer }}__${{ github.run_id }}-${{ github.run_attempt }}
+      environment: ${{ matrix.target }}-${{ matrix.layer }}-apply
+      plan_artifact: tfplan-${{ matrix.target }}-${{ matrix.layer }}-${{ github.run_id }}-${{ github.run_attempt }}
+      tags_artifact: tags__${{ matrix.account }}__${{ matrix.scope }}__${{ matrix.layer }}__${{ github.run_id }}-${{ github.run_attempt }}
     secrets: inherit
 
   # RESOURCE TAGS - after the last tier, from what each tagging layer has just
@@ -271,7 +302,9 @@ jobs:
       - uses: actions/checkout@v7
 
       # Double underscores in the artifact name, so one account's pattern
-      # cannot match another account whose name it is a prefix of.
+      # cannot match another account whose name it is a prefix of. The wildcard
+      # covers every scope and layer of the account: one tag token per account
+      # writes the tags for its platform and all of its environments.
       - name: Download this run's tag manifests
         uses: actions/download-artifact@v8
         with:
@@ -357,12 +390,9 @@ jobs:
             esac
           done
 
-          # A plan that succeeded with no apply behind it is the one shape of
-          # "everything skipped" that must not go green: the operator asked for
-          # an apply, a plan was produced and approved, and nothing executed it.
-          # Either the approval was declined - in which case a red run is the
-          # honest record that the apply did not happen - or a `needs`/`if`
-          # regression has reintroduced skip propagation down the tier chain.
+          # A plan that succeeded with no apply behind it must not go green:
+          # either the approval was declined, so the apply did not happen, or a
+          # `needs`/`if` regression is propagating skips down the tier chain.
           for n in 0 1 2; do
             if [[ "${R[plan-tier$n]}" == "success" && "${R[apply-tier$n]}" == "skipped" ]]; then
               echo "::error title=Plan was not applied::plan-tier$n succeeded but apply-tier$n did not run. If the approval was declined, re-run once approved; otherwise apply-tier$n's \`if\` condition is skipping a plan that should have been applied."

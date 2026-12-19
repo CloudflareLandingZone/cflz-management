@@ -1,8 +1,9 @@
 # Layer: waf - inputs.
 #
-# Config files:
-#   accounts/<account>/zones.tfvars - the zone inventory, shared with every layer
-#   accounts/<account>/waf.tfvars   - WAF policies, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it.
+#   zones.tfvars - the zone inventory, shared with every layer
+#   waf.tfvars   - WAF policies, consumed only here
 
 variable "cloudflare_account_id" {
   type        = string
@@ -79,8 +80,7 @@ variable "bot_traffic_min_tier" {
     but the neighbouring cf.bot_management.* fields require Enterprise with Bot
     Management, and verified bot handling below Pro is Bot Fight Mode, which has
     no per-category concept at all. If your account's entitlement differs,
-    change this rather than working around it - being wrong in either direction
-    only costs a plan-time error instead of an apply-time one.
+    change this.
   EOT
 
   validation {
@@ -108,12 +108,9 @@ variable "waf_policies" {
                                   them. Requires a zone tier of at least
                                   var.bot_traffic_min_tier.
 
-                                  This is in the waf layer, not the zones layer, because
-                                  Cloudflare allows one entry-point ruleset per phase per
-                                  zone and this layer owns http_request_firewall_custom. The
-                                  coarse zone-level controls (Bot Fight Mode, Super Bot Fight
-                                  Mode, ai_bots_protection) are `bot_management` in the zones
-                                  layer's dns.tfvars.
+                                  The coarse zone-level controls (Bot Fight Mode, Super Bot
+                                  Fight Mode, ai_bots_protection) are `bot_management` in the
+                                  zones layer's dns.tfvars.
 
                                   Matches VERIFIED bots only. An AI crawler that hides what
                                   it is has no category and is unaffected - use
@@ -165,9 +162,8 @@ variable "waf_policies" {
                                   skip. A skip rule needs a `skip` block naming what to stop
                                   evaluating, and turns protection OFF for whatever it
                                   matches - scope it to a path and a method, not to a
-                                  hostname. Note the ordering: these are appended after the
-                                  baseline, so a skip here cannot undo a baseline block that
-                                  has already fired.
+                                  hostname. A skip here cannot undo a baseline block that has
+                                  already fired.
     - `rate_limiting_rules`     - (Optional) Tenant-specific rate limits, appended after the
                                   baseline rate limits.
     - `custom_ruleset_name`     - (Optional) Dashboard display name for the custom ruleset.
@@ -175,8 +171,7 @@ variable "waf_policies" {
     - `managed_ruleset_name`    - (Optional) Dashboard display name for the managed rules ruleset.
 
     Baseline rules are parameterised by `waf_trusted_ip_ranges`, `waf_admin_paths`
-    and `waf_blocked_countries` rather than hardcoded, so the catalogue serves
-    every customer.
+    and `waf_blocked_countries`.
   EOT
   type = map(object({
     zone_key                  = string
@@ -286,7 +281,7 @@ variable "waf_policies" {
   }
 }
 
-# Baseline rule parameters (defaults.auto.tfvars here, overridden per account)
+# Baseline rule parameters (defaults.auto.tfvars here, overridden in waf.tfvars)
 variable "waf_trusted_ip_ranges" {
   type        = list(string)
   default     = []
@@ -353,21 +348,19 @@ variable "waf_ip_blocklist_name" {
     plan.
 
     THE LIST IS NOT CREATED HERE. It belongs to the `lists` layer, which applies
-    before this one, and this is the name it was given in
-    accounts/<account>/lists.tfvars. The two have to agree by hand: a rule
+    before this one, and this is the name it was given in lists.tfvars, in the
+    account folder or this environment. The two have to agree by hand: a rule
     referring to a list that does not exist is rejected by Cloudflare at apply
     time, and renaming the list without changing this leaves a rule that is
     valid, enabled and matches nothing.
 
-    Why a list rather than a hardcoded set of addresses: the contents are
-    operational rather than architectural. An address added during an incident
-    takes effect the moment it is written to the list, with no Terraform run and
-    no pull request, and it survives every later apply of this layer.
+    An address added to the list takes effect immediately, with no Terraform
+    run, and survives every later apply of this layer.
   EOT
 
   validation {
     condition     = var.waf_ip_blocklist_name == null || can(regex("^[a-z0-9_]{1,50}$", coalesce(var.waf_ip_blocklist_name, "x")))
-    error_message = "waf_ip_blocklist_name must be 1-50 characters of lowercase letters, numbers and underscores - the same constraint Cloudflare puts on the list's name, because the rule refers to it as $name."
+    error_message = "waf_ip_blocklist_name must be 1-50 characters of lowercase letters, numbers and underscores, as Cloudflare requires for list names."
   }
 }
 
@@ -403,14 +396,10 @@ variable "waf_managed_rules_action" {
   default     = null
   description = <<-EOT
     Action forced on every rule in the `cloudflare_managed` baseline ruleset.
-    Null - the default - leaves each rule on the action Cloudflare ships it with,
-    which is the intended way to run the ruleset.
+    Null - the default - leaves each rule on the action Cloudflare ships it with.
 
-    Set it to "log" to roll the ruleset out in monitoring mode: the rules are
-    evaluated and every match is recorded in Security Events, but nothing is
-    blocked. That is the safe first deployment on a zone with real traffic,
-    because a managed ruleset turned straight on will block some legitimate
-    requests, and the log tells you which before customers do.
+    Set it to "log" for a first deployment on a zone with real traffic: every
+    match is recorded in Security Events but nothing is blocked.
   EOT
 
   validation {
@@ -430,12 +419,10 @@ variable "waf_owasp_paranoia_level" {
     ruleset. Levels above this are switched off by category tag, which also
     covers rules Cloudflare adds to those tags later.
 
-    PL1 is Cloudflare's default and is the only level that can be considered
-    safe for general traffic. Each level above it trades false negatives for
-    false positives, steeply: PL3 and PL4 exist for applications with a narrow,
-    well-understood request shape, and will block ordinary requests on anything
-    else. Raise this only alongside waf_owasp_score_threshold, and only after
-    running the result in log mode.
+    PL1 is Cloudflare's default and the only level safe for general traffic.
+    Each level above it adds false positives steeply; PL3 and PL4 suit only
+    applications with a narrow, well-understood request shape. Raise this only
+    alongside waf_owasp_score_threshold, after running the result in log mode.
   EOT
 
   validation {
@@ -498,7 +485,7 @@ variable "waf_html_submission_paths" {
     prefix, has to be part of the pattern.
 
     Deliberately empty in the platform defaults: the routes depend on the
-    application, so set them per account alongside the hostnames.
+    application, so set them in waf.tfvars alongside the hostnames.
 
     Every route listed here stops having its request bodies checked by the
     skipped signatures on the hostnames a policy names, so keep each entry to
@@ -554,10 +541,10 @@ variable "waf_html_submission_skip_rule_ids" {
     policy runs OWASP, whatever is listed here.
 
     Rule IDs are global, so the platform default in defaults.auto.tfvars is
-    shared by every account. Add to it from Security Events: filter on the
-    exception's hostnames and the Cloudflare Managed Ruleset, and take the
-    Rule ID of each signature that blocked a legitimate submission. Cloudflare adds
-    signatures over time, so expect this list to keep growing.
+    shared by every folder this layer runs in. Add to it from Security Events:
+    filter on the exception's hostnames and the Cloudflare Managed Ruleset, and
+    take the Rule ID of each signature that blocked a legitimate submission.
+    Cloudflare adds signatures over time, so expect this list to keep growing.
   EOT
 
   validation {
@@ -567,6 +554,7 @@ variable "waf_html_submission_skip_rule_ids" {
 }
 
 # Account-level WAF (account_waf.tf). Off unless the account is entitled to it.
+# Enable it in one folder per account: see defaults.auto.tfvars.
 variable "account_waf_enabled" {
   type        = bool
   default     = false

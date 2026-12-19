@@ -10,5 +10,5 @@ default_validity_days         = 90
 default_bundle_method = "ubiquitous"
 
 # Origin CA. Cloudflare defaults to 15 years; a year bounds how long a leaked origin key stays useful. Cloudflare sends no
-# expiry notice, so whoever raises this should also say who does the rotation.
+# expiry notice.
 default_origin_ca_validity_days = 365

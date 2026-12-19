@@ -35,17 +35,11 @@ terraform {
   # The pipeline additionally serialises runs per state key with a concurrency
   # group, as a second line of defence. See .github/workflows/_terraform-run.yml.
   #
-  # THIS LAYER'S STATE HOLDS LIVE CREDENTIALS. Every service token's client
-  # secret is in it in plain text, because Cloudflare shows a generated secret
-  # once and Terraform records what it received. So is every identity provider's
-  # OAuth client secret, including the Entra ID one, because Terraform records
-  # what it sent. Marking them sensitive hides them from console output and from
-  # the plan comment; it does not encrypt state.
-  #
-  # Treat a leak of this state as a credential compromise, not a configuration
-  # disclosure: rotate every service token and every identity provider secret it
-  # contains. Keep the R2 bucket private, keep its keys in GitHub Environments,
-  # and remember that a saved plan file is exactly as sensitive.
+  # THIS LAYER'S STATE HOLDS LIVE CREDENTIALS in plain text: every service
+  # token's client secret and every identity provider's OAuth client secret.
+  # `sensitive` hides them from console output and the plan comment; it does
+  # not encrypt state. A saved plan file is as sensitive. Treat a leak of either
+  # as a credential compromise and rotate every secret in it.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

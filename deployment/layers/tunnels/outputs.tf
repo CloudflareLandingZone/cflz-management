@@ -24,7 +24,7 @@ output "public_hostnames" {
 }
 
 output "tunnel_names_by_key" {
-  description = "Logical key => Cloudflare tunnel name. The translation between what an account tree says and what the dashboard shows."
+  description = "Logical key => Cloudflare tunnel name."
   value       = local.tunnel_names_by_key
 }
 

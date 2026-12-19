@@ -31,7 +31,8 @@ will overwrite it, and nobody will remember why the file was different.
 ```
 deployment/
   layers/           root modules, one per product, each with its own state
-  accounts/         configuration, one directory per Cloudflare account
+  accounts/         configuration, one directory per Cloudflare account:
+                    platform files in it, one folder per environment under it
 .github/
   workflows/        CI, secret scanning, plan, apply, state maintenance
   scripts/          the derivation helpers CI depends on, plus the post-apply scripts
@@ -172,8 +173,12 @@ Ask yourself whether the module would make sense to somebody who has never seen
    source of its own, so an account tree never carries a hex string. See
    `account_governance/permission_lookup.tf`.
 5. Add `preflight.tf` for any new key reference.
-6. Add `accounts/*/<product>.tfvars`, and a `<account>-<product>-apply`
-   environment per account.
+6. Add `<product>.tfvars` to the account folders or environment folders that
+   should run it, and an apply environment for each (`<account>-<product>-apply`,
+   or `<account>-<env>-<product>-apply`). If the layer owns something an account
+   has exactly one of, add a `scope.tf` declaring
+   `locals { deployment_scope = "platform" }`, or `"single"` if it needs an
+   environment's zones (any one folder per account, never two).
 7. If the product needs a credential of its own - a pre-shared key, an OAuth
    client secret - declare it as a `sensitive` variable that the account tree
    never assigns, and document that it arrives as `TF_VAR_<name>` from the
@@ -188,14 +193,22 @@ Ask yourself whether the module would make sense to somebody who has never seen
 
 ## Adding an account
 
-Create `deployment/accounts/<name>/` with the tfvars files, then create the
-GitHub environments, `<name>-tags-apply` included. No workflow edit and no `.tf` edit. The scripts discover
-accounts from the directory tree.
+Create `deployment/accounts/<name>/` with the platform tfvars files, and a folder
+per environment (`prod`, `dev`, ...) inside it with that environment's workload
+tfvars. Then create the GitHub environments, `<name>-tags-apply` included. No
+workflow edit and no `.tf` edit. The scripts discover accounts and environments
+from the directory tree.
+
+A layer runs in a folder only if the folder holds its `<layer>.tfvars`, and each
+folder has its own state per layer. See "Platform and environments" in
+[deployment/README.md](deployment/README.md#platform-and-environments).
 
 ## Configuration rules
 
-One variable, one file. Nothing in an account tree may assign a variable that
-another file in the same tree also assigns.
+One variable, one file. Nothing in a folder - an account folder, or one of its
+environment folders - may assign a variable that another file in the same folder
+also assigns. An environment folder never holds an `account.tfvars`: it inherits
+the account's.
 
 This is not tidiness. `-var-file` does not merge: if two files both define `zones`,
 the last one silently wins in full. It is also what makes the pipeline work, since
@@ -217,7 +230,7 @@ Terraform as `CLOUDFLARE_API_TOKEN`, `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY` at runtime.
 
 `.gitignore` is default deny for `*.tfvars`, with explicit exceptions for
-`layers/*/defaults.auto.tfvars` and `accounts/*/*.tfvars`. It then re-denies
+`layers/*/defaults.auto.tfvars`, `accounts/*/*.tfvars` and `accounts/*/*/*.tfvars`. It then re-denies
 `**/terraform.tfvars`, `**/local.auto.tfvars` and `**/*.local.tfvars` after those
 exceptions, so no negation can reach them. `ci.yml` asserts both directions, and
 fails if a state file, saved plan or local override is tracked.
@@ -256,8 +269,8 @@ every push to `main`, and covers:
 | `terraform fmt` | Formatting, recursive |
 | `tflint` | Lint, recursive, with the root `.tflint.hcl` |
 | `terraform validate` | Every layer, offline. Modules are validated through the layers that call them |
-| `terraform plan (offline)` | Every offline-plannable layer the change affects, against each affected account, with a dummy token |
-| `config guards` | Every account var file maps to a layer, backend blocks stay commented, no state, plan or local override is tracked, and the account/layer mapping self-test |
+| `terraform plan (offline)` | Every offline-plannable layer the change affects, in each affected account folder or environment folder, with a dummy token |
+| `config guards` | Every var file is claimed by a layer that runs in its folder, no platform-only layer sits in an environment folder, each run reads only its own folder's var files (plus the inherited `account.tfvars`), account-wide singletons (every layer whose `scope.tf` says `single`, `account_waf_enabled`, a default tunnel network, a zone's `domain_name`) are set by one folder per account, backend blocks stay commented, no state, plan or local override is tracked, and the mapping self-test |
 | `API rate limiter` | The tests for `cf-api-throttle.py` |
 
 `secret-scanning.yml` runs alongside it on the same triggers. On a push to `main`,
@@ -315,7 +328,7 @@ When you add one, prove it rejects what it claims to, and do it through the pipe
 Put a deliberately bad value in an account tree on your branch, push, and confirm the
 CI plan fails with your message. This works for the seven offline-plannable layers.
 For example, add an entry keyed `not_a_zone` to the `zone_config` map in
-`deployment/accounts/account_a/zone_config.tfvars`, for a zone `zones.tfvars` does
+`deployment/accounts/account_a/prod/zone_config.tfvars`, for a zone `zones.tfvars` does
 not declare:
 
 ```hcl

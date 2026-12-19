@@ -1,18 +1,10 @@
-# Applies the platform baseline, resolves logical keys to real names, and derives
-# the preflight assertions, so that bulk_redirects.tf reads as two plain module
-# calls.
-#
 # Nothing here reads the Cloudflare API. Bulk Redirects are account-scoped and
 # carry their own hostnames, so this layer needs no zone ID and no data source -
-# which is why it plans offline in CI against every account.
+# which is why CI can plan it offline.
 
 locals {
   zone_domains = [for zone in var.zones : lower(zone.domain_name)]
 
-  # Per-list settings win; anything unset falls back to the platform baseline.
-  # Row-level defaults are applied here rather than in the module so that the
-  # module stays a plain description of a Cloudflare list, and so that a fleet
-  # policy such as "always carry the query string" is stated once.
   bulk_redirect_lists = {
     for key, list in var.bulk_redirect_lists : key => {
       name         = list.name
@@ -101,9 +93,8 @@ locals {
     ])
   ]
 
-  # Rows supplied without the decision to own them. The module rejects this too;
-  # naming the list key here is the difference between a message an operator can
-  # act on and one that points at a module instance.
+  # Rows supplied without manage_items = true. The module rejects this too, but
+  # without naming the list key.
   items_without_manage_items = [
     for key, list in local.bulk_redirect_lists : "bulk_redirect_lists.${key} (${length(list.items)} rows)"
     if !list.manage_items && length(list.items) > 0

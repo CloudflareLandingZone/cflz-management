@@ -10,12 +10,12 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.dangling_zone_keys) == 0
-      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Both layers must be given the same accounts/<account>/zones.tfvars."
+      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Fix the key, or add the zone to zones.tfvars in the same folder as tunnels.tfvars."
     }
 
     precondition {
       condition     = length(local.hostnames_outside_zone) == 0
-      error_message = "A tunnel hostname is not inside the zone it references: ${join("; ", local.hostnames_outside_zone)}. Cloudflare would create the tunnel and its ingress rule, then refuse the DNS record, leaving a hostname the tunnel answers for and nothing routes to."
+      error_message = "A tunnel hostname is not inside the zone it references: ${join("; ", local.hostnames_outside_zone)}. Fix the hostname or its zone_key; Cloudflare would refuse the DNS record."
     }
 
     precondition {
@@ -40,22 +40,22 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.no_tls_verify_rules) == 0
-      error_message = "These origin settings switch off certificate verification: ${join("; ", local.no_tls_verify_rules)}. The hop from connector to origin stays encrypted but is no longer authenticated, so anything able to answer on that address is trusted. Point ca_pool at the origin's CA or set origin_server_name, or set allow_no_tls_verify = true in layers/tunnels/defaults.auto.tfvars on a pull request that says why."
+      error_message = "These origin settings switch off certificate verification: ${join("; ", local.no_tls_verify_rules)}. The connector would trust any certificate the origin presents. Point ca_pool at the origin's CA or set origin_server_name, or set allow_no_tls_verify = true in layers/tunnels/defaults.auto.tfvars."
     }
 
     precondition {
       condition     = length(local.unmanaged_hostnames) == 0
-      error_message = "These ingress rules name no zone_key, so no DNS record will point at the tunnel: ${join("; ", local.unmanaged_hostnames)}. The hostname would look configured and never receive a request. Add the zone_key from zones.tfvars, or set allow_unmanaged_tunnel_hostnames = true in layers/tunnels/defaults.auto.tfvars if the record really is managed elsewhere."
+      error_message = "These ingress rules name no zone_key, so no DNS record will point at the tunnel: ${join("; ", local.unmanaged_hostnames)}. Add the zone_key from zones.tfvars, or set allow_unmanaged_tunnel_hostnames = true in layers/tunnels/defaults.auto.tfvars if the record is managed elsewhere."
     }
 
     precondition {
       condition     = length(local.default_routes) == 0
-      error_message = "These tunnel routes carry the default route: ${join("; ", local.default_routes)}. Every destination WARP has no more specific route for would leave through one connector, making that site the internet egress for every enrolled device. List the ranges the site owns, or set allow_default_tunnel_route = true in layers/tunnels/defaults.auto.tfvars if that egress is the design."
+      error_message = "These tunnel routes carry the default route: ${join("; ", local.default_routes)}. That site would become the internet egress for every enrolled device. List the ranges the site owns, or set allow_default_tunnel_route = true in layers/tunnels/defaults.auto.tfvars if that egress is the design."
     }
 
     precondition {
       condition     = length(local.public_prefix_routes) == 0
-      error_message = "These tunnel routes name a range outside private address space: ${join("; ", local.public_prefix_routes)}. Private network routes are for RFC 1918, RFC 6598 or IPv6 unique-local ranges; a public one pulls traffic for somebody else's address space down a connector. Set allow_public_tunnel_route_prefixes = true in layers/tunnels/defaults.auto.tfvars if the range really is meant to egress there."
+      error_message = "These tunnel routes name a range outside private address space (RFC 1918, RFC 6598, IPv6 unique-local): ${join("; ", local.public_prefix_routes)}. Fix the range, or set allow_public_tunnel_route_prefixes = true in layers/tunnels/defaults.auto.tfvars if traffic for it is meant to egress there."
     }
   }
 }

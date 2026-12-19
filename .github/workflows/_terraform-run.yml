@@ -1,7 +1,11 @@
 # =============================================================================
-# Reusable: run one layer, against one account, in one mode.
+# Reusable: run one layer, for one scope of one account, in one mode.
 #
-# One invocation == one Terraform state == one {account, layer} pair
+# One invocation == one Terraform state == one {account, scope, layer} run.
+# A scope is the account folder itself ("platform") or one environment folder
+# inside it (prod, dev, test, ...). Each has its own state key:
+#   platform     <account>/<layer>.tfstate
+#   environment  <account>/<env>/<layer>.tfstate
 #
 # MODES
 #   plan   init, plan to a file, upload the plan as an artifact, publish a
@@ -11,7 +15,7 @@
 #          layer that outputs resource_tags then exports it for the
 #          resource-tags job in terraform-apply.yml.
 #
-# Apply NEVER generates its own plan, by design so that a reviewer has approved what is being applied
+# Apply NEVER generates its own plan: it applies only the plan a reviewer approved.
 # =============================================================================
 name: terraform-run
 
@@ -20,6 +24,14 @@ on:
     inputs:
       account:
         description: 'Account directory name under deployment/accounts/.'
+        required: true
+        type: string
+      # Required, with no default: a caller that forgot it would otherwise run
+      # an environment's layer against the platform state.
+      scope:
+        description: >-
+          "platform" for the account folder itself, or the name of an
+          environment folder under deployment/accounts/<account>/.
         required: true
         type: string
       layer:
@@ -46,12 +58,10 @@ on:
         default: '1.14.6'
       parallelism:
         description: >-
-          Terraform's -parallelism. Lower than the default 10, but this is the
-          secondary control, not the throttle: it caps how many resources are
-          worked on at once, not the request rate. The rate limiter below is
-          what keeps a run inside Cloudflare's budget. This exists so that a run
-          with the limiter disabled, or one where it dies, degrades gently
-          instead of burning the whole budget in a minute.
+          Terraform's -parallelism (default 10). A secondary control: it caps
+          how many resources are worked on at once, not the request rate, which
+          is the rate limiter's job. It keeps a run with the limiter disabled or
+          dead from burning the whole API budget in a minute.
         required: false
         type: number
         default: 4
@@ -102,16 +112,23 @@ on:
 
 jobs:
   terraform:
-    name: ${{ inputs.mode }} ${{ inputs.account }} / ${{ inputs.layer }}
+    name: ${{ inputs.mode }} ${{ inputs.account }} / ${{ inputs.scope }} / ${{ inputs.layer }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
 
-    # Serialise every operation against a single state key. `use_lockfile = true`
+    # Serialise writes to one state key. `use_lockfile = true` is the backstop;
+    # this queues jobs instead of failing them on the lock.
+    #
+    # Plans get their own group. GitHub keeps one pending job per group and a
+    # newer one cancels it, so a shared group would let a PR or drift plan cancel
+    # an approved apply queued behind another. A plan overlapping an apply waits
+    # on the lock (-lock-timeout) instead. Applies keep `tf-...`, which
+    # state-forget.yml and state-unlock.yml share.
     #
     # cancel-in-progress is false on purpose: cancelling mid-apply is how you get
     # resources that exist in Cloudflare but not in state.
     concurrency:
-      group: tf-${{ inputs.account }}-${{ inputs.layer }}
+      group: ${{ inputs.mode == 'plan' && 'tf-plan' || 'tf' }}-${{ inputs.account }}-${{ inputs.scope }}-${{ inputs.layer }}
       cancel-in-progress: false
 
     defaults:
@@ -123,15 +140,24 @@ jobs:
       TF_INPUT: '0'
       TF_PLUGIN_CACHE_DIR: ${{ github.workspace }}/.terraform-plugin-cache
       LAYER_DIR: deployment/layers/${{ inputs.layer }}
+      # ACCOUNT_DIR always holds account.tfvars. SCOPE_DIR is where this run's
+      # config lives: the same folder for the platform scope, an environment
+      # folder inside it otherwise.
       ACCOUNT_DIR: deployment/accounts/${{ inputs.account }}
+      SCOPE_DIR: deployment/accounts/${{ inputs.scope == 'platform' && inputs.account || format('{0}/{1}', inputs.account, inputs.scope) }}
+      SCOPE: ${{ inputs.scope }}
+      RUN_LABEL: ${{ inputs.account }} / ${{ inputs.scope }} / ${{ inputs.layer }}
       MODE: ${{ inputs.mode }}
       TF_PARALLELISM: ${{ inputs.parallelism }}
       CF_THROTTLE_RPS: ${{ inputs.api_rps }}
       CF_THROTTLE_PORT: '8787'
       CF_THROTTLE_PID: ${{ github.workspace }}/.cf-throttle.pid
       CF_THROTTLE_LOG: ${{ github.workspace }}/.cf-throttle.log
-      STATE_KEY: ${{ inputs.account }}/${{ inputs.layer }}.tfstate
+      STATE_KEY: ${{ inputs.scope == 'platform' && inputs.account || format('{0}/{1}', inputs.account, inputs.scope) }}/${{ inputs.layer }}.tfstate
+      # One of the two is set. STATE_BUCKET, the bucket this run uses, is derived
+      # from them by tf-state-bucket.sh in the first step.
       TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+      TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
       TF_BACKEND_ENDPOINT: ${{ vars.TF_BACKEND_ENDPOINT }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
@@ -145,6 +171,10 @@ jobs:
       # here: they are only needed for private module forks, and modules-auth
       # validates them itself when it has a repository to read.
       - name: Check inputs and required configuration
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          LAYER: ${{ inputs.layer }}
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           case "$MODE" in
@@ -152,22 +182,64 @@ jobs:
             *) echo "::error::mode must be 'plan' or 'apply', got '$MODE'"; exit 1 ;;
           esac
 
+          # The scope ends up in a path and a state key. tf-matrix.sh already
+          # holds environment folders to this shape; checked again here so no
+          # caller can hand this a `..` or a slash.
+          if [[ "$SCOPE" != "platform" && ( ! "$SCOPE" =~ ^[a-z0-9][a-z0-9_]*$ || "$SCOPE" == "all" ) ]]; then
+            echo "::error::scope must be 'platform' or an environment folder name, got '$SCOPE'"
+            exit 1
+          fi
+          # Same rules tf-matrix.sh enforces, for a caller that did not go
+          # through it: a platform-only layer runs in the account folder only,
+          # a single-folder layer in one folder of the account only.
+          layer_scope="$(bash .github/scripts/layer-scope.sh "$LAYER_DIR")"
+          case "$layer_scope" in
+            platform)
+              if [[ "$SCOPE" != "platform" ]]; then
+                echo "::error::$LAYER is platform-only (see $LAYER_DIR/scope.tf) and cannot run in the '$SCOPE' environment"
+                exit 1
+              fi
+              ;;
+            single)
+              holders=()
+              for f in "$ACCOUNT_DIR/$LAYER.tfvars" "$ACCOUNT_DIR"/*/"$LAYER.tfvars"; do
+                [[ -f "$f" ]] && holders+=("$f")
+              done
+              if [[ ${#holders[@]} -gt 1 ]]; then
+                echo "::error::$LAYER may run in one folder per account (see $LAYER_DIR/scope.tf), but ${holders[*]} all exist"
+                exit 1
+              fi
+              ;;
+          esac
+
           missing=()
-          [[ -n "${CLOUDFLARE_API_TOKEN:-}"  ]] || missing+=("secret CLOUDFLARE_API_TOKEN (environment '${{ inputs.environment }}')")
-          [[ -n "${AWS_ACCESS_KEY_ID:-}"     ]] || missing+=("secret R2_ACCESS_KEY_ID")
-          [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY")
-          [[ -n "${TF_BACKEND_BUCKET:-}"     ]] || missing+=("variable TF_BACKEND_BUCKET")
+          [[ -n "${CLOUDFLARE_API_TOKEN:-}"  ]] || missing+=("secret CLOUDFLARE_API_TOKEN (environment '$DEPLOY_ENVIRONMENT')")
+          [[ -n "${AWS_ACCESS_KEY_ID:-}"     ]] || missing+=("secret R2_ACCESS_KEY_ID (environment '$DEPLOY_ENVIRONMENT' when TF_BACKEND_BUCKET_PREFIX is set)")
+          [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY (environment '$DEPLOY_ENVIRONMENT' when TF_BACKEND_BUCKET_PREFIX is set)")
           [[ -n "${TF_BACKEND_ENDPOINT:-}"   ]] || missing+=("variable TF_BACKEND_ENDPOINT")
           [[ -d "$LAYER_DIR"                 ]] || missing+=("layer directory $LAYER_DIR")
           [[ -d "$ACCOUNT_DIR"               ]] || missing+=("account directory $ACCOUNT_DIR")
+          [[ -d "$SCOPE_DIR"                 ]] || missing+=("scope directory $SCOPE_DIR")
+          # A layer runs in a scope only where its <layer>.tfvars sits. Without
+          # it this would plan the layer's defaults into a state nobody asked for.
+          [[ -f "$SCOPE_DIR/$LAYER.tfvars" ]] || missing+=("$SCOPE_DIR/$LAYER.tfvars (the layer does not run in this scope without it)")
           if [[ ${#missing[@]} -gt 0 ]]; then
             printf '::error::missing %s\n' "${missing[@]}"
             echo "See .github/workflows/README.md for the environments, secrets and variables this needs." >&2
             exit 1
           fi
 
+          # The shared bucket, or this scope's own. Derived from the scope
+          # rather than read from an environment variable, so a job cannot be
+          # pointed at another scope's bucket by a value set in the wrong place.
+          STATE_BUCKET="$(bash .github/scripts/tf-state-bucket.sh name "$ACCOUNT" "$SCOPE")"
+          echo "STATE_BUCKET=$STATE_BUCKET" >>"$GITHUB_ENV"
+          echo "state: $STATE_BUCKET/$STATE_KEY"
+
       # A malformed token is rejected by Cloudflare with 6003/6111 - this checks that first
       - name: Check the API token is a well-formed bearer credential
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           tok="$CLOUDFLARE_API_TOKEN"
@@ -176,17 +248,16 @@ jobs:
           # whitespace anywhere in it cannot produce a valid header.
           case "$tok" in
             *[[:space:]]*)
-              echo "::error title=Malformed API token::CLOUDFLARE_API_TOKEN for environment '${{ inputs.environment }}' contains whitespace (length ${#tok}). Cloudflare rejects every request with 6003/6111. Re-set the secret without a trailing newline or a line break from a wrapped token - pipe it in rather than typing it as an argument."
+              echo "::error title=Malformed API token::CLOUDFLARE_API_TOKEN for environment '$DEPLOY_ENVIRONMENT' contains whitespace (length ${#tok}). Cloudflare rejects every request with 6003/6111. Re-set the secret without a trailing newline or a line break from a wrapped token - pipe it in rather than typing it as an argument."
               exit 1
               ;;
           esac
 
           # Fatal: a global API key authenticates with X-Auth-Key and X-Auth-Email
-          # and is never a bearer credential, so this is unrecoverable rather than
-          # merely misconfigured.
+          # and is never a bearer credential.
           case "$tok" in
             cfk_*)
-              echo "::error title=Wrong credential type::CLOUDFLARE_API_TOKEN for environment '${{ inputs.environment }}' is a global API key (cfk_ prefix), not an API token. The provider sends it as 'Authorization: Bearer', which a global key does not support. Create an API token instead."
+              echo "::error title=Wrong credential type::CLOUDFLARE_API_TOKEN for environment '$DEPLOY_ENVIRONMENT' is a global API key (cfk_ prefix), not an API token. The provider sends it as 'Authorization: Bearer', which a global key does not support. Create an API token instead."
               exit 1
               ;;
             cfat_*) echo "token: account-owned (cfat_), length ${#tok}" ;;
@@ -242,13 +313,12 @@ jobs:
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
 
           # The backend block is committed COMMENTED OUT (see the layer's
-          # terraform.tf) so that `init -backend=false` works with no R2
-          # dependency for offline CI. The pipeline therefore generates it, and
-          # passes the account-specific parts at init time so no state location is
-          # committed.
+          # terraform.tf) so offline CI can `init -backend=false` without R2.
+          # It is generated here, with the account-specific parts passed at init
+          # time, so no state location is committed.
           #
-          # If someone uncomments the committed block, two backend blocks exist and
-          # Terraform fails with an unhelpful message. Catch it here instead.
+          # An uncommented committed block makes two backend blocks and an
+          # unhelpful Terraform error; caught here instead.
           if grep -rhqE '^[[:space:]]*backend[[:space:]]+"' "$LAYER_DIR"/*.tf; then
             echo "::error::$LAYER_DIR has an uncommented backend block, and this" \
                  "pipeline generates backend.generated.tf. Keep the committed block" \
@@ -258,8 +328,7 @@ jobs:
 
           # use_lockfile uses S3 conditional writes, which R2 supports. It needs
           # Terraform >= 1.11, which the layers' `required_version = ">= 1.12.0"`
-          # covers and the pinned version above satisfies. Both matter: the pin
-          # covers this pipeline, the constraint covers anyone running locally.
+          # covers and the pinned version above satisfies.
           cat >"$LAYER_DIR/backend.generated.tf" <<'EOF'
           # Generated by .github/workflows/_terraform-run.yml. Never committed.
           terraform {
@@ -279,18 +348,18 @@ jobs:
       - name: Terraform init
         run: |
           set -euo pipefail
-          # One state key per account per layer. A waf apply cannot propose
-          # destroying a zone because zones are not in its state.
+          # One state key per account, scope and layer. A waf apply cannot
+          # propose destroying a zone because zones are not in its state, and a
+          # dev apply cannot touch prod because prod is not in its state.
           cd "$LAYER_DIR"
           terraform init -reconfigure -input=false \
-            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="key=${STATE_KEY}" \
             -backend-config="endpoints={\"s3\":\"${TF_BACKEND_ENDPOINT}\"}"
 
       # -----------------------------------------------------------------------
       # RATE LIMITING
       # -----------------------------------------------------------------------
-      # Cloudflare allows 1200 API requests per 5 minutes per credential
       - name: Start the Cloudflare API rate limiter
         if: inputs.api_rps > 0
         run: |
@@ -322,7 +391,9 @@ jobs:
         id: plan
         if: inputs.mode == 'plan'
         env:
-          TF_VAR_identity_provider_secrets: ${{ secrets.TF_VAR_IDENTITY_PROVIDER_SECRETS }}
+          # Every platform layer plans in the same <account>-plan environment, so
+          # each secret is handed only to the layer that declares it.
+          TF_VAR_identity_provider_secrets: ${{ inputs.layer == 'zerotrust' && secrets.TF_VAR_IDENTITY_PROVIDER_SECRETS || '' }}
           LOGPUSH_DESTINATION_SECRETS: ${{ inputs.layer == 'logpush' && secrets.TF_VAR_LOGPUSH_DESTINATION_SECRETS || '' }}
           LOGPUSH_OWNERSHIP_CHALLENGES: ${{ inputs.layer == 'logpush' && secrets.TF_VAR_LOGPUSH_OWNERSHIP_CHALLENGES || '' }}
           DEVICE_POSTURE_INTEGRATION_SECRETS: ${{ inputs.layer == 'device_posture' && secrets.TF_VAR_DEVICE_POSTURE_INTEGRATION_SECRETS || '' }}
@@ -378,17 +449,17 @@ jobs:
           fi
           unset LOGPUSH_DESTINATION_SECRETS LOGPUSH_OWNERSHIP_CHALLENGES DEVICE_POSTURE_INTEGRATION_SECRETS ORIGIN_PULL_CERTIFICATES PAGES_PROJECT_SECRETS NOTIFICATION_WEBHOOK_SECRETS WAN_IPSEC_TUNNEL_PSKS WAN_BGP_MD5_KEYS CUSTOM_CERTIFICATES
 
-          # Which account var files this layer takes is derived from the config,
+          # Which var files this layer takes for this scope is derived from the config,
           # not hardcoded - see .github/scripts/tf-varfiles.sh. Written to a file
           # first so a non-zero exit from the script fails this step (a process
           # substitution into mapfile would swallow it).
-          bash .github/scripts/tf-varfiles.sh "$LAYER_DIR" "$ACCOUNT_DIR" >varfiles.txt
+          bash .github/scripts/tf-varfiles.sh "$LAYER_DIR" "$SCOPE_DIR" >varfiles.txt
           mapfile -t VARFILES <varfiles.txt
           if [[ ${#VARFILES[@]} -eq 0 ]]; then
-            echo "::error::no var files in $ACCOUNT_DIR map to $LAYER_DIR"
+            echo "::error::no var files in $SCOPE_DIR map to $LAYER_DIR"
             exit 1
           fi
-          printf 'var file: %s\n' "${VARFILES[@]}"
+          printf 'var argument: %s\n' "${VARFILES[@]}"
 
           # Point the provider at the rate limiter. Keyed on the pidfile rather
           # than on the rps input so the two can never disagree: if the limiter
@@ -445,19 +516,15 @@ jobs:
 
           # Drift detection only. resource_drift is what refresh found changed at
           # Cloudflare since the last apply; resource_changes is what an apply
-          # would do now, which also covers merged-but-unapplied code. Reads are
-          # left out: a deferred data source read is not drift. So is each
-          # layer's terraform_data.preflight: it holds no Cloudflare state, only
-          # the plan-time guards, and shows as a create on every pair that has
-          # never been applied, so it would hold the issue open for nothing.
-          # An outside change only counts when the plan acts on the same
-          # address. Refresh also records computed fields Cloudflare moves on
-          # its own (a list's num_items, a reusable Access policy's app_count),
-          # which the code never sets and an apply would not touch; Terraform
-          # hides those from the plan output too.
+          # would do now, including merged-but-unapplied code. Left out: reads
+          # (a deferred data source read is not drift) and each layer's
+          # terraform_data.preflight (no Cloudflare state; a create on every
+          # never-applied pair). An outside change counts only when the plan
+          # acts on the same address, which drops computed fields Cloudflare
+          # moves on its own (a list's num_items, an Access policy's app_count).
           if [[ -n "${DRIFT_ARTIFACT:-}" ]]; then
             mkdir -p "$GITHUB_WORKSPACE/drift-result"
-            jq -c --arg account "$ACCOUNT" --arg layer "$LAYER" '
+            jq -c --arg account "$ACCOUNT" --arg scope "$SCOPE" --arg layer "$LAYER" '
               def changed($list):
                 [$list[]? | select(.mode == "managed")
                   | select((.type == "terraform_data" and .name == "preflight") | not)
@@ -466,15 +533,15 @@ jobs:
                 | sort_by(.r);
               changed(.resource_changes) as $planned
               | ($planned | map(.r)) as $acted
-              | {account: $account, layer: $layer,
+              | {account: $account, scope: $scope, layer: $layer,
                  outside: [changed(.resource_drift)[] | select(.r as $r | $acted | any(. == $r))],
                  planned: $planned}
-            ' tfplan.json >"$GITHUB_WORKSPACE/drift-result/${ACCOUNT}--${LAYER}.json"
+            ' tfplan.json >"$GITHUB_WORKSPACE/drift-result/${ACCOUNT}--${SCOPE}--${LAYER}.json"
           fi
           rm -f tfplan.json
 
           {
-            echo "### \`${{ inputs.account }}\` / \`${{ inputs.layer }}\` — $counts"
+            echo "### \`$RUN_LABEL\` — $counts"
             echo
             cat plan-summary.md
             echo
@@ -505,7 +572,7 @@ jobs:
           if [[ "$COUNTS" == *"destroy=0"* ]]; then
             exit 0
           fi
-          echo "::warning title=Destroy planned::${{ inputs.account }}/${{ inputs.layer }}: $COUNTS." \
+          echo "::warning title=Destroy planned::$RUN_LABEL: $COUNTS." \
                "On the zones layer, destroying a zone takes every DNS record in it." \
                "Read the plan artifact before approving."
 
@@ -534,7 +601,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          header=$(printf '#### Terraform plan — `%s` / `%s`\n\n`%s`\n\n' "$ACCOUNT" "$LAYER" "$COUNTS")
+          header=$(printf '#### Terraform plan — `%s`\n\n`%s`\n\n' "$RUN_LABEL" "$COUNTS")
           footer=$(printf '\nAttribute values are not posted here. Full plan: [run #%s](%s).\n' "$RUN_NUMBER" "$RUN_URL")
           budget=$(( 63000 - ${#header} - ${#footer} ))
           total=$(wc -l <"$LAYER_DIR/plan-summary.md")
@@ -585,9 +652,8 @@ jobs:
             echo "::error::no saved plan to apply - refusing to plan and apply in one step"
             exit 1
           fi
-          # No -var-file and no -auto-approve: applying a saved plan takes neither.
-          # The plan file already holds the resolved variable values, which is
-          # exactly why apply cannot diverge from what was reviewed.
+          # No -var-file and no -auto-approve: applying a saved plan takes
+          # neither. The plan file already holds the resolved variable values.
           terraform apply -lock-timeout=5m -input=false \
             -parallelism="$TF_PARALLELISM" tfplan
 
@@ -608,8 +674,11 @@ jobs:
             exit 0
           fi
           mkdir -p resource-tags
-          terraform -chdir="$LAYER_DIR" output -json resource_tags >"resource-tags/$LAYER.json"
-          echo "$(jq -r '.resources | length' "resource-tags/$LAYER.json") resource(s) in the tag manifest"
+          # Scope in the file name: prod and dev both run the zones layer, and
+          # the resource-tags job merges every manifest of the account into one
+          # directory.
+          terraform -chdir="$LAYER_DIR" output -json resource_tags >"resource-tags/${SCOPE}--${LAYER}.json"
+          echo "$(jq -r '.resources | length' "resource-tags/${SCOPE}--${LAYER}.json") resource(s) in the tag manifest"
           echo "exported=true" >>"$GITHUB_OUTPUT"
 
       - name: Upload the resource tag manifest
@@ -617,7 +686,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.tags_artifact }}
-          path: resource-tags/${{ inputs.layer }}.json
+          path: resource-tags/${{ inputs.scope }}--${{ inputs.layer }}.json
           retention-days: ${{ inputs.plan_retention_days }}
           if-no-files-found: error
 
@@ -630,9 +699,8 @@ jobs:
           node-version: '22'
 
       # Schema, not state: the layer creates the database, this applies the
-      # migrations that have not run yet. It has to be here rather than in a job
-      # of its own because only this job can read the state, and the state is
-      # the only thing that knows the database IDs.
+      # migrations that have not run yet. Here rather than in a job of its own
+      # because only this job can read the state, which holds the database IDs.
       #
       # After the tag export, so a failure here does not cost the run its tags.
       # The d1 layer applies in tier 2 and workers in tier 3, so a failed
@@ -648,12 +716,10 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID="$(grep -oE '[0-9a-f]{32}' "$ACCOUNT_DIR/account.tfvars" | head -n1)"
           export CLOUDFLARE_ACCOUNT_ID
 
-          # Unlike the KV load below, this goes through the rate limiter.
-          # wrangler applies one migration per request against the same
-          # credential Terraform has just spent its budget on, and it runs
-          # immediately after the apply - the worst moment to be at the front of
-          # a 429 backoff. CLOUDFLARE_API_BASE_URL is wrangler's equivalent of
-          # the provider's CLOUDFLARE_BASE_URL.
+          # Unlike the KV load below, this goes through the rate limiter: it
+          # runs straight after the apply, one request per migration, on the
+          # token Terraform has just spent its budget on. CLOUDFLARE_API_BASE_URL
+          # is wrangler's equivalent of the provider's CLOUDFLARE_BASE_URL.
           if [[ -f "$CF_THROTTLE_PID" ]]; then
             export CLOUDFLARE_API_BASE_URL="http://127.0.0.1:${CF_THROTTLE_PORT}/client/v4"
             echo "wrangler base URL: $CLOUDFLARE_API_BASE_URL (rate limited to ${CF_THROTTLE_RPS} req/s)"
@@ -675,7 +741,7 @@ jobs:
       - name: Record what was applied
         if: always() && inputs.mode == 'apply'
         run: |
-          echo "### Applied \`${{ inputs.account }}\` / \`${{ inputs.layer }}\` — ${{ job.status }}" \
+          echo "### Applied \`$RUN_LABEL\` — ${{ job.status }}" \
             >>"$GITHUB_STEP_SUMMARY"
 
       # Runs after the D1 migrations or the KV load, both of which talk to

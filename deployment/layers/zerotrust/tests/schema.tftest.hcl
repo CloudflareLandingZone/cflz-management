@@ -1,9 +1,8 @@
 # The validation rules that live in modules/schema, run against it directly.
 #
-# They used to be on this layer's own variables. `expect_failures` cannot name
-# a variable of a child module, so a run through the layer can only show that
-# the plan fails, not which rule failed it; each run here loads the schema
-# module itself and names the variable.
+# `expect_failures` cannot name a variable of a child module, so a run through
+# the layer can only show that the plan fails, not which rule failed it; each
+# run here loads the schema module itself and names the variable.
 
 variables {
   access_groups   = { staff = { name = "Staff", include = {} } }

@@ -4,6 +4,8 @@ Enterprise-grade Infrastructure-as-Code (IaC) for managing Cloudflare footprints
 
 New here? The [Wiki](https://github.com/CloudflareLandingZone/cflz-management/wiki) has the task guides for operators who change configuration. Engineers changing the Terraform itself should start with [deployment/README.md](deployment/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
+Newest Version of the Archived Repo: https://github.com/itsharryshelton/CloudflareLandingZone
+
 ### TLDR: How to setup:
 1. Click "Use this template" at the top right; copy into your Organization (Team or Enterprise, Free won't work with Environments needed)
 2. (Recommended) Make a copy of each Module in your Org, set your cflz-management to reference those. If the copies are private, create the GitHub App in [Deployment step 3](#3-github-app-for-private-module-copies) so the pipeline can read them,
@@ -51,11 +53,15 @@ CFLZ abstracts infrastructure logic away from customer data, allowing onboarding
 ├── deployment/
 │   ├── layers/                # Fleet-shaped orchestrators calling baseline modules
 │   └── accounts/              # Customer & account configuration (.tfvars live here)
+│       └── <account>/         #   platform: account-level config, one state per layer
+│           ├── prod/          #   workloads: zones, WAF, DNS, Workers... own state, own approvals
+│           ├── dev/
+│           └── test/
 ```
 
 - Modules: agnostic, reusable building blocks that know nothing about specific accounts or API keys. Each lives in its own `terraform-cloudflare-lz-<module>` repository and is consumed from the Terraform Registry.
 - deployment/layers/: Top-level orchestration layers that compose modules into complete environments.
-- deployment/accounts/: The only directory operators edit. Contains .tfvars per Cloudflare account.
+- deployment/accounts/: The only directory operators edit. Contains .tfvars per Cloudflare account: platform config in the account folder, and application workloads in one folder per environment (`prod`, `dev`, `test`, or any other name). Each environment has its own state, tokens and approvals, so a dev change never plans prod.
 
 ## Decoupled Layer Architecture
 
@@ -167,7 +173,7 @@ Cloudflare's recommended structure treats each zone as a filesystem directory co
 
 CFLZ inverts this:
 - **Product Layers as Root Orchestrators:** Code lives once under `deployment/layers/<product>/`.
-- **Zones as Data Declarations:** Zones are managed as entries (`for_each` maps) inside `deployment/accounts/<account>/*.tfvars`.
+- **Zones as Data Declarations:** Zones are managed as entries (`for_each` maps) inside `deployment/accounts/<account>/<env>/zones.tfvars`.
 - **Targeted Operations Without Monoliths:** Unlike monolithic workspaces, layers can be targeted individually in CI/CD pipelines (`tf-matrix.sh`), ensuring fast execution, discrete plans, and an isolated blast radius per product.
 
 
@@ -194,8 +200,8 @@ CFLZ uses GitHub Actions. Terraform is executed exclusively inside the pipeline 
 - **State Lock Recovery (`state-unlock.yml`):** Safely releases abandoned lockfiles in Cloudflare R2 left behind by cancelled or interrupted pipeline jobs.
 - **R2 State Backend with Native Locking:** Terraform state resides in Cloudflare R2 (By default design).
 - **Proactive API Rate Limiting:** The provider's requests are paced through a loopback HTTP rate limiter ([`cf-api-throttle.py`](.github/scripts/cf-api-throttle.py)). This prevents plan and apply runs breaching Cloudflare's threshold of 1,200 requests per 5 minutes per credential.
-- **Resource Tagging:** Zones, Access applications, R2 buckets, KV namespaces, D1 databases, queues and Workers are tagged from `accounts/<account>/tags.tfvars`. Every managed resource carries `managed-by` and `layer`, so anything created by hand stands out. See [Resource tags](.github/workflows/README.md#resource-tags).
-- **Least-Privilege Environment Scoping:** Each account has one `<account>-plan` GitHub Environment holding a read-only token, and one `<account>-<layer>-apply` environment per layer holding that layer's write token behind a required reviewer, so a credential for one layer cannot change another. A separate `<account>-tags-apply` environment holds a tag-only token for the resource tags job. The R2 state keys are repository secrets scoped to the state bucket alone. See [VARIABLES_AND_SECRETS.md](VARIABLES_AND_SECRETS.md).
+- **Resource Tagging:** Zones, Access applications, R2 buckets, KV namespaces, D1 databases, queues and Workers are tagged from the `tags.tfvars` of the account folder or environment folder that owns them. Every managed resource carries `managed-by` and `layer`, so anything created by hand stands out. See [Resource tags](.github/workflows/README.md#resource-tags).
+- **Least-Privilege Environment Scoping:** Each account folder, and each environment folder inside it, has one plan GitHub Environment holding a read-only token (`<account>-plan`, `<account>-<env>-plan`) and one apply environment per layer holding that layer's write token (`<account>-<layer>-apply`, `<account>-<env>-<layer>-apply`) behind a required reviewer, so a credential for one layer cannot change another. A separate `<account>-tags-apply` environment holds a tag-only token for the resource tags job. The R2 state keys are repository secrets scoped to the state bucket alone. See [VARIABLES_AND_SECRETS.md](VARIABLES_AND_SECRETS.md).
 
 
 

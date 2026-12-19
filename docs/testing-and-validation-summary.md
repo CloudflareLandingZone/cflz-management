@@ -23,7 +23,7 @@ The CI pipeline runs on every pull request and every merge to `main`. It uses no
 | **Formatting** | All Terraform conforms to `terraform fmt`. |
 | **Linting** (TFLint) | Every layer is linted against a repository-wide ruleset, catching problems such as deprecated syntax and unused declarations. |
 | **Validation** | Every deployment layer is initialised and validated against the pinned module versions. |
-| **Offline plan** | Layers that can be planned without reading the live account are planned against each affected customer account's configuration. Only the account/layer combinations touched by the change are planned. If no layer remains offline-plannable, the pipeline fails rather than passing without checking anything. |
+| **Offline plan** | Layers that can be planned without reading the live account are planned against each affected customer account's configuration. Only the layers touched by the change are planned, in each account or environment folder that holds them. If no layer remains offline-plannable, the pipeline fails rather than passing without checking anything. |
 | **Configuration guards** | Every account configuration file is consumed by at least one layer, so no setting can be silently ignored. For every layer and account, no variable is set in two account configuration files and no file mixes two layers' variables; Terraform would otherwise keep only the last value and drop the other without warning. Remote-state backend blocks stay out of committed code. Sensitive files (state files, plan files, local secret variable files) cannot be committed, and the files the deployment needs are not accidentally excluded. |
 | **Pipeline self-test** | The logic that decides which layers to plan and apply, and in what order, is tested against expected results. For example, a change to one layer's configuration must select only that layer, and the dependency ordering (account governance first, then zones, then zone-dependent services) must hold. A regression here fails the pull request. |
 | **API rate limiter test** | The component that keeps pipeline traffic within Cloudflare's API rate limits has its own unit tests. |
@@ -55,7 +55,7 @@ Changes reach Cloudflare only through two manually started pipelines. Merging co
 
 ### Drift Detection (nightly, read-only)
 
-- Every night, a read-only plan runs against every account and layer, using the same read-only token as Terraform Plan. It can change nothing at Cloudflare.
+- Every night, a read-only plan runs for every layer in every account and environment folder, using the same read-only token as Terraform Plan for that folder. It can change nothing at Cloudflare.
 - It reports resources changed outside Terraform (for example a dashboard edit), changes merged to `main` but never applied, and any layer it could not check.
 - Findings go to one GitHub issue, which can be assigned to engineers or a service desk account. The issue opens when drift first appears, gets a comment only when the drift changes, and closes when everything matches again, so the same drift does not alert every night.
 - The issue lists resource addresses and actions only, no configuration values.
@@ -65,7 +65,7 @@ Changes reach Cloudflare only through two manually started pipelines. Merging co
 - The API token's format is checked before Terraform starts, and the token is verified against the target account.
 - All Cloudflare API traffic goes through a rate limiter that stays within Cloudflare's published limits and retries throttled requests automatically. Its statistics are reported at the end of each run.
 - Plan files are kept only briefly, because they contain configuration detail.
-- Terraform state is stored per account and per layer in Cloudflare R2 with locking enabled. A change to one layer therefore cannot affect resources owned by another, and two concurrent runs cannot corrupt the same state.
+- Terraform state is stored per layer, per account folder or environment folder, in Cloudflare R2 with locking enabled. A change to one layer therefore cannot affect resources owned by another, and two concurrent runs cannot corrupt the same state.
 
 ## 5. Operational maintenance pipelines
 

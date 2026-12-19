@@ -4,19 +4,18 @@
 #
 # Cloudflare replaces a list wholesale on every write, so a managed row is in
 # state, in every plan and in every apply. A list opts in with
-# manage_items = true where its rows genuinely belong in a pull request.
+# manage_items = true where its rows belong in a pull request.
 default_manage_items      = false
 default_max_managed_items = 500
 
 # Row defaults.
 #
-# 301 matches Cloudflare's default. Note it is close to irreversible in practice
-# - browsers cache it hard - so use 302 while a migration is still being proven.
+# 301 is Cloudflare's default, but browsers cache it hard, so use 302 while a
+# migration is still being proven.
 default_status_code = 302
 
 # Cloudflare's own default here is false. True keeps campaign and attribution
-# parameters alive across a redirect, which is usually how a broken old URL gets
-# reported in the first place.
+# parameters across a redirect.
 default_preserve_query_string = true
 
 # Dashboard label for the account's http_request_redirect entry-point ruleset.

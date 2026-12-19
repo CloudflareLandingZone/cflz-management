@@ -23,18 +23,17 @@ locals {
     })
   }
 
-  # Preflight checks here
   dangling_zone_keys = [
     for key, lb in var.load_balancers : "load_balancers.${key}.zone_key = \"${lb.zone_key}\""
     if !contains(keys(var.zones), lb.zone_key)
   ]
 
-  # Outside of zone rejection checks (Cloudflare rejects it, but only after the monitor and pool have been created, leaving a half-applied layer behind)
+  # Cloudflare rejects these only after creating the monitor and pool, leaving the layer half-applied.
   hostnames_outside_zone = [
     for key, lb in var.load_balancers :
     "load_balancers.${key}: \"${lb.lb_hostname}\" is not within \"${var.zones[lb.zone_key].domain_name}\""
     if contains(keys(var.zones), lb.zone_key)
-    # Apex or ".<apex>" suffix, so "app.notexample.com" does not pass for "example.com".
+    # Apex or ".<apex>" suffix, so "app.notexample.test" does not pass for "example.test".
     && !(
       lower(trimspace(lb.lb_hostname)) == lower(trimspace(var.zones[lb.zone_key].domain_name))
       || endswith(lower(trimspace(lb.lb_hostname)), ".${lower(trimspace(var.zones[lb.zone_key].domain_name))}")

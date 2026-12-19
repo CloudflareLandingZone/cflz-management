@@ -4,10 +4,9 @@ terraform {
   required_providers {
     cloudflare = {
       source = "cloudflare/cloudflare"
-      # Not the ~> 5.7 most layers carry: 5.27.0 fixed the Mesh node `ha` read,
-      # without which an HA node is replaced on every apply. The module sets the
-      # same floor; stating it here too keeps the lock file's recorded
-      # constraint honest.
+      # Below 5.27.0 the Mesh node `ha` read is broken and an HA node is
+      # replaced on every apply. Matches the module's floor, so the lock file
+      # records the real constraint.
       version = "~> 5.27"
     }
   }
@@ -17,11 +16,11 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer:
+  # One state per layer per folder: the account folder or one environment.
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/tunnels.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/tunnels.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:

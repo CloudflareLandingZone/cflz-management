@@ -31,12 +31,10 @@ terraform {
   # also serialises per state key. See ../zones/terraform.tf for the full
   # reasoning, including why required_version is 1.12.
   #
-  # This layer's state holds no credential, but it does hold the map of what
-  # every device sends around Cloudflare rather than through it: each split
-  # tunnel exclusion, each internal domain resolved locally, and the internal
-  # DNS servers that resolve them. Read as a whole, it says which traffic
-  # Gateway never sees. Keep the bucket private and treat a saved plan file the
-  # same way.
+  # This layer's state holds no credential, but it maps which traffic bypasses
+  # Gateway: every split tunnel exclusion, locally resolved domain and internal
+  # DNS server. Keep the bucket private and treat a saved plan file the same
+  # way.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

@@ -3,7 +3,6 @@
 # The five zone ruleset phases that shape traffic rather than block it: cache
 # settings, request header transforms, origin selection, Single Redirects and
 # per-request overrides of zone settings (Configuration Rules).
-# Holds its own state, so an apply here can never propose destroying a zone.
 #
 # Deliberately NOT here:
 #   http_request_firewall_custom, http_ratelimit  - layers/waf
@@ -14,10 +13,12 @@
 # exactly one owning layer. Adding a phase to the wrong layer means two layers
 # fight over one ruleset and the last apply wins.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars   - the zone inventory, shared with every layer
-#   accounts/<account>/rules.tfvars   - the policies, consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   zones.tfvars   - the zone inventory, shared with every layer
+#   rules.tfvars   - the policies, consumed only here
 
 variable "cloudflare_account_id" {
   type        = string
@@ -65,19 +66,15 @@ variable "rule_policies" {
                           pass the zone's mode yet.
     - `*_ruleset_name`  - (Optional) Dashboard display names, one per phase.
 
-    ORDERING DIFFERS BY PHASE, which is the thing most likely to catch someone
-    out. In the cache and config phases Cloudflare applies every matching rule
-    and the LAST one wins, so exceptions go after the broad rules. In the origin
-    and redirect phases the FIRST match wins. Getting this backwards produces a
-    config that reads correctly and behaves inversely.
+    ORDERING DIFFERS BY PHASE. In the cache and config phases Cloudflare applies
+    every matching rule and the LAST one wins, so exceptions go after the broad
+    rules. In the origin and redirect phases the FIRST match wins.
 
     Redirect rules run before the WAF and before Bulk Redirects. A request they
     match is redirected without the WAF seeing it, and they win over any Bulk
     Redirect for the same URL.
 
-    SECURITY. Cache rules decide what Cloudflare stores and serves to the next
-    visitor, so caching a response that varies per user leaks one user's data to
-    another. `cache = true` overrides Cloudflare's own eligibility checks,
+    SECURITY. `cache = true` overrides Cloudflare's own eligibility checks,
     including the ones that keep a response with a session cookie private, so a
     rule setting it must either mention a cookie or an Authorization header in
     its expression or set `acknowledge_public_response = true` to state that the

@@ -5,13 +5,16 @@
 # sent where, and the webhook destinations they send to. Account-scoped. A
 # policy about a zone names it by zone_key, resolved in zone_lookup.tf.
 #
-# Config files:
-#   accounts/<account>/account.tfvars       - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars         - the zone inventory, for zone_keys
-#   accounts/<account>/notifications.tfvars - policies and webhooks
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars       - the account ID, shared with every layer
+#   zones.tfvars         - the zone inventory, for zone_keys; empty at account
+#                          level unless that folder has one
+#   notifications.tfvars - policies and webhooks
 #
-# Never from a file - the pipeline supplies this from the <account>-plan
-# environment:
+# Never from a file - the pipeline supplies this from the folder's plan
+# environment (<account>-plan, or <account>-<env>-plan):
 #   TF_VAR_notification_webhook_secrets - webhook URLs that carry a credential,
 #                                         and cf-webhook-auth secrets
 
@@ -35,10 +38,8 @@ variable "zones" {
     layers' states independent.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) Declared only so this file remains passable to
-                      this layer; a var file carrying an attribute the root
-                      module does not accept is rejected outright. Nothing here
-                      reads it.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -108,9 +109,9 @@ variable "notification_webhook_secrets" {
 
     THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
     TF_VAR_notification_webhook_secrets, mapped in _terraform-run.yml from the
-    <account>-plan environment's TF_VAR_NOTIFICATION_WEBHOOK_SECRETS secret - the
-    plan environment, not the apply one, because apply runs a saved plan file
-    and never re-reads TF_VAR_:
+    TF_VAR_NOTIFICATION_WEBHOOK_SECRETS secret of the folder's plan environment
+    (<account>-plan or <account>-<env>-plan) - the plan environment, not the
+    apply one, because apply runs a saved plan file and never re-reads TF_VAR_:
 
       TF_VAR_notification_webhook_secrets={"noc_slack":{"url":"https://hooks.slack.com/services/..."},"siem":{"secret":"<random>"}}
 
@@ -188,10 +189,11 @@ variable "notification_webhook_import_ids" {
     rather than create: a key from notification_webhooks => that webhook's
     existing ID. See imports.tf.
 
-    Set per account, in notifications.tfvars: this layer's code is shared by
-    every account, so an adoption written into imports.tf itself would be
-    attempted in all of them. An entry is a no-op once the webhook is in state,
-    and can be removed after the apply that adopts it.
+    Set in the notifications.tfvars that declares the webhook: this layer's code
+    is shared by every folder that runs it, so an adoption written into
+    imports.tf itself would be attempted in all of them. An entry is a no-op
+    once the webhook is in state, and can be removed after the apply that adopts
+    it.
   EOT
   type        = map(string)
   default     = {}
@@ -213,7 +215,7 @@ variable "notification_policy_import_ids" {
     rather than create: a key from notification_policies => that policy's
     existing ID. See imports.tf.
 
-    Set per account, in notifications.tfvars, for the same reason as
+    Set in notifications.tfvars, for the same reason as
     notification_webhook_import_ids. An entry is a no-op once the policy is in
     state, and can be removed after the apply that adopts it.
   EOT
@@ -243,11 +245,6 @@ variable "allowed_email_domains" {
     case-insensitively against the part after the "@", so each subdomain needs
     its own entry. Empty allows any domain. Set in defaults.auto.tfvars, or per
     account in notifications.tfvars.
-
-    An alert carries hostnames, origin addresses, attack targets and incident
-    detail. Set this wherever alerts should only reach staff of one
-    organisation, so a typo or a personal address fails the plan rather than
-    quietly receiving them.
   EOT
 
   validation {
@@ -258,7 +255,7 @@ variable "allowed_email_domains" {
 
 variable "required_alert_types" {
   type        = list(string)
-  description = "Alert types every account must have an enabled policy for. Set in defaults.auto.tfvars. Empty requires nothing; a platform that wants, say, certificate expiry alerts on every account lists the types here, and an account without one fails the plan."
+  description = "Alert types every folder that runs this layer must have an enabled policy for, environment folders included. Set in defaults.auto.tfvars. Empty requires nothing; a folder without a listed type fails the plan."
 }
 
 variable "allow_insecure_webhook_urls" {

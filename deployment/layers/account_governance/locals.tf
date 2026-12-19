@@ -1,6 +1,5 @@
-# Resolves the names an operator writes into the IDs Cloudflare wants, applies
-# the platform defaults, and derives every preflight assertion, so that
-# account_governance.tf reads as a plain module call.
+# Resolves operator-written names to Cloudflare IDs, applies the platform
+# defaults, and derives the preflight assertions.
 
 locals {
   # API catalogues, name -> ID
@@ -34,13 +33,11 @@ locals {
     } : name => ids[0]
   }
 
-  # A policy that names no resource group means "everything in this account".
-  # Cloudflare expresses that as a resource group whose scope is the account
-  # itself, which every account has, so it is found rather than invented.
+  # A policy naming no resource group covers the whole account: the resource
+  # group scoped to the account itself, which every account has.
   #
-  # `scope` is a single object in the provider schema, and it is optional, so a
-  # group can come back with none. `try` covers both the null and the missing
-  # case; a bare `group.scope.key` would fail the whole plan on one such group.
+  # `scope` is optional, so a group can come back without one; a bare
+  # `group.scope.key` would then fail the whole plan.
   account_scope_key = "com.cloudflare.api.account.${var.cloudflare_account_id}"
 
   account_scope_resource_group_ids = [
@@ -113,7 +110,7 @@ locals {
 
   user_groups = values(local.user_groups_by_key)
 
-  # Preflight check here
+  # Preflight inputs (preflight.tf)
   unknown_role_names = distinct(flatten([
     for key, names in local.member_role_names : [
       for name in names : "account_members.${key} -> \"${name}\""
@@ -139,9 +136,8 @@ locals {
     ]
   ]))
 
-  # A member_key pointing at nothing. Silently dropped, it would leave somebody
-  # holding only the default minimal role and wondering why the dashboard is
-  # empty.
+  # member_keys with no account_members entry, which user_groups_by_key drops
+  # silently.
   dangling_member_keys = distinct(flatten([
     for key, group in var.user_groups : [
       for member_key in group.member_keys : "user_groups.${key}.member_keys -> \"${member_key}\""
@@ -151,9 +147,8 @@ locals {
 
   restricted_role_names = [for name in var.restricted_role_names : lower(trimspace(name))]
 
-  # Effective role names per member: what was asked for by name, plus the names
-  # behind anything asked for by ID. Checking only the names would leave the
-  # restriction bypassable by pasting the ID of the same role.
+  # Role names per member, including the names behind role_ids, so a restricted
+  # role cannot be granted by ID.
   effective_role_names = {
     for key, member in var.account_members : key => distinct(concat(
       [for name in local.member_role_names[key] : lower(trimspace(name))],
@@ -175,9 +170,7 @@ locals {
     if !contains(local.allowed_email_domains, try(split("@", email)[1], ""))
   ]
 
-  # Which policies fall back to the account-wide resource group. Only then does
-  # it matter whether exactly one was found, so the assertion is not made for an
-  # account whose policies all name their scope explicitly.
+  # Policies that fall back to the account-scoped resource group.
   policies_defaulting_to_account_scope = distinct(flatten([
     for key, group in var.user_groups : [
       for index, policy in group.policies : "user_groups.${key}.policies[${index}]"

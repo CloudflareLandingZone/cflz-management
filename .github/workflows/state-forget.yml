@@ -1,6 +1,4 @@
-# Make Terraform forget a resource without deleting it.
-#
-# `terraform state rm` drops an entry from state and leaves the real object alone. 
+# Make Terraform forget a resource without deleting it (`terraform state rm`).
 name: Terraform State Forget
 
 on:
@@ -9,6 +7,11 @@ on:
       account:
         description: 'Account directory name under deployment/accounts/.'
         required: true
+        type: string
+      environment:
+        description: 'Environment folder under the account (prod, dev, ...), or "platform" for the account folder itself.'
+        required: false
+        default: 'platform'
         type: string
       layer:
         description: 'Layer directory name under deployment/layers/ whose state should forget these addresses.'
@@ -34,19 +37,98 @@ permissions:
   contents: read
 
 concurrency:
-  # Shares the group name with _terraform-run.yml on purpose: forgetting an
-  # entry while an apply is mid-flight against the same state is exactly the
-  # race `use_lockfile` exists to stop, and this is cheaper than finding out.
-  group: tf-${{ inputs.account }}-${{ inputs.layer }}
+  # Same group as _terraform-run.yml's applies, so this never edits a state
+  # while an apply against it is in flight.
+  group: tf-${{ inputs.account }}-${{ inputs.environment || 'platform' }}-${{ inputs.layer }}
   cancel-in-progress: false
 
 jobs:
-  forget:
-    name: forget ${{ inputs.account }} / ${{ inputs.layer }}
+  # The inputs are free text, and the next job's environment name is built from
+  # them. They are checked here, in a job with no environment and no secrets:
+  # GitHub creates a missing environment on the spot, with no reviewers, so a
+  # typo must stop before it can name one.
+  check:
+    name: check inputs
     runs-on: ubuntu-latest
-    # The layer's apply environment, so this inherits its reviewer gate. A state
-    # edit is at least as consequential as an apply.
-    environment: ${{ inputs.account }}-${{ inputs.layer }}-apply
+    outputs:
+      environment: ${{ steps.resolve.outputs.environment }}
+      scope_dir: ${{ steps.resolve.outputs.scope_dir }}
+      state_key: ${{ steps.resolve.outputs.state_key }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Resolve the state
+        id: resolve
+        shell: bash
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          SCOPE: ${{ inputs.environment || 'platform' }}
+          LAYER: ${{ inputs.layer }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [[ "$CONFIRM" != "$LAYER" ]]; then
+            echo "::error::confirm was '$CONFIRM' but the layer is '$LAYER'. Nothing was touched."
+            exit 1
+          fi
+
+          # Each name must be a folder that exists, and none may hold a slash or
+          # start with a dot, so `..` can never reach a path, a state key or an
+          # environment name.
+          name_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+          if [[ ! "$ACCOUNT" =~ $name_re || ! -d "deployment/accounts/$ACCOUNT" ]]; then
+            echo "::error::no account folder deployment/accounts/$ACCOUNT"
+            exit 1
+          fi
+          if [[ ! "$LAYER" =~ $name_re || ! -d "deployment/layers/$LAYER" ]]; then
+            echo "::error::no layer folder deployment/layers/$LAYER"
+            exit 1
+          fi
+
+          if [[ "$SCOPE" == "platform" ]]; then
+            target="$ACCOUNT"
+            scope_dir="deployment/accounts/$ACCOUNT"
+          else
+            # The same rule tf-matrix.sh holds environment folders to.
+            if [[ ! "$SCOPE" =~ ^[a-z0-9][a-z0-9_]*$ || "$SCOPE" == "all" || ! -d "deployment/accounts/$ACCOUNT/$SCOPE" ]]; then
+              echo "::error::environment must be 'platform' or a folder under deployment/accounts/$ACCOUNT/, got '$SCOPE'"
+              exit 1
+            fi
+            # A single-folder layer may have its state in any one folder, so
+            # only a platform-only layer is refused here.
+            layer_scope="$(bash .github/scripts/layer-scope.sh "deployment/layers/$LAYER")"
+            if [[ "$layer_scope" == "platform" ]]; then
+              echo "::error::$LAYER is platform-only and has no state in the '$SCOPE' environment. Use environment=platform."
+              exit 1
+            fi
+            target="$ACCOUNT-$SCOPE"
+            scope_dir="deployment/accounts/$ACCOUNT/$SCOPE"
+          fi
+          {
+            echo "environment=$target-$LAYER-apply"
+            echo "scope_dir=$scope_dir"
+            echo "state_key=${scope_dir#deployment/accounts/}/$LAYER.tfstate"
+          } >>"$GITHUB_OUTPUT"
+          echo "environment: $target-$LAYER-apply"
+          echo "state key:   ${scope_dir#deployment/accounts/}/$LAYER.tfstate"
+
+      # In a job with no environment on purpose: the only R2 key visible here is
+      # a repository- or organisation-level one, which must not exist once each
+      # scope has its own state bucket and keys.
+      - name: Check the state backend configuration
+        env:
+          TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+          TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
+          REPO_LEVEL_R2_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' || secrets.R2_SECRET_ACCESS_KEY != '' }}
+        run: bash .github/scripts/tf-state-bucket.sh check
+
+  forget:
+    name: forget ${{ inputs.account }} / ${{ inputs.environment || 'platform' }} / ${{ inputs.layer }}
+    needs: check
+    runs-on: ubuntu-latest
+    # The layer's apply environment, so this inherits its reviewer gate.
+    environment: ${{ needs.check.outputs.environment }}
 
     defaults:
       run:
@@ -57,16 +139,22 @@ jobs:
       TF_INPUT: '0'
       LAYER_DIR: deployment/layers/${{ inputs.layer }}
       ACCOUNT_DIR: deployment/accounts/${{ inputs.account }}
-      STATE_KEY: ${{ inputs.account }}/${{ inputs.layer }}.tfstate
+      SCOPE_DIR: ${{ needs.check.outputs.scope_dir }}
+      STATE_KEY: ${{ needs.check.outputs.state_key }}
+      RUN_LABEL: ${{ inputs.account }} / ${{ inputs.environment || 'platform' }} / ${{ inputs.layer }}
+      DEPLOY_ENVIRONMENT: ${{ needs.check.outputs.environment }}
+      # One of the two is set. STATE_BUCKET, the bucket this run uses, is derived
+      # from them by tf-state-bucket.sh in the first step.
       TF_BACKEND_BUCKET: ${{ vars.TF_BACKEND_BUCKET }}
+      TF_BACKEND_BUCKET_PREFIX: ${{ vars.TF_BACKEND_BUCKET_PREFIX }}
       TF_BACKEND_ENDPOINT: ${{ vars.TF_BACKEND_ENDPOINT }}
-      # R2 credentials only. CLOUDFLARE_API_TOKEN is deliberately absent: this
-      # workflow has no business talking to Cloudflare, and not holding the
-      # credential is a stronger guarantee than not using it.
+      # R2 credentials only. CLOUDFLARE_API_TOKEN is deliberately absent, as
+      # this workflow never talks to Cloudflare. Only whether the environment
+      # holds one is read, below.
       AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      ENVIRONMENT_HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
       ADDRESSES: ${{ inputs.addresses }}
-      CONFIRM: ${{ inputs.confirm }}
       DRY_RUN: ${{ inputs.dry_run }}
 
     steps:
@@ -74,24 +162,37 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Check inputs
+        env:
+          ACCOUNT: ${{ inputs.account }}
+          SCOPE: ${{ inputs.environment || 'platform' }}
         run: |
           set -euo pipefail
-          if [[ "$CONFIRM" != "${{ inputs.layer }}" ]]; then
-            echo "::error::confirm was '$CONFIRM' but the layer is '${{ inputs.layer }}'. Nothing was touched."
+          # With one shared state bucket the R2 keys are repository secrets, so
+          # they reach this job even in an environment nobody set up, which
+          # GitHub creates with no reviewers. Every bootstrapped apply
+          # environment holds a CLOUDFLARE_API_TOKEN; one without it has no
+          # approval gate either.
+          if [[ "$ENVIRONMENT_HAS_TOKEN" != "true" ]]; then
+            echo "::error::environment '$DEPLOY_ENVIRONMENT' holds no CLOUDFLARE_API_TOKEN, so it was never set up and has no reviewers. Run .github/scripts/bootstrap-environments.sh first. Nothing was touched."
             exit 1
           fi
 
           missing=()
-          [[ -n "${AWS_ACCESS_KEY_ID:-}"     ]] || missing+=("secret R2_ACCESS_KEY_ID")
-          [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY")
-          [[ -n "${TF_BACKEND_BUCKET:-}"     ]] || missing+=("variable TF_BACKEND_BUCKET")
+          [[ -n "${AWS_ACCESS_KEY_ID:-}"     ]] || missing+=("secret R2_ACCESS_KEY_ID (environment '$DEPLOY_ENVIRONMENT' when TF_BACKEND_BUCKET_PREFIX is set)")
+          [[ -n "${AWS_SECRET_ACCESS_KEY:-}" ]] || missing+=("secret R2_SECRET_ACCESS_KEY (environment '$DEPLOY_ENVIRONMENT' when TF_BACKEND_BUCKET_PREFIX is set)")
           [[ -n "${TF_BACKEND_ENDPOINT:-}"   ]] || missing+=("variable TF_BACKEND_ENDPOINT")
           [[ -d "$LAYER_DIR"                 ]] || missing+=("layer directory $LAYER_DIR")
           [[ -d "$ACCOUNT_DIR"               ]] || missing+=("account directory $ACCOUNT_DIR")
+          [[ -d "$SCOPE_DIR"                 ]] || missing+=("environment directory $SCOPE_DIR")
           if [[ ${#missing[@]} -gt 0 ]]; then
             printf '::error::missing %s\n' "${missing[@]}"
             exit 1
           fi
+
+          # The shared bucket, or this scope's own - see tf-state-bucket.sh.
+          STATE_BUCKET="$(bash .github/scripts/tf-state-bucket.sh name "$ACCOUNT" "$SCOPE")"
+          echo "STATE_BUCKET=$STATE_BUCKET" >>"$GITHUB_ENV"
+          echo "state bucket: $STATE_BUCKET"
 
           # Addresses are read from a file into an array and passed as single
           # arguments, so a value never becomes part of the command and nothing
@@ -105,17 +206,11 @@ jobs:
 
           # A shape check, to catch a paste that is not an address at all.
           #
-          # Deliberately a blacklist and not a character allowlist: a state
-          # index key can contain the resource's own data, and DNS record
-          # content is close to arbitrary text. An SPF record is a working
-          # example -
-          # cloudflare_dns_record.this["TXT/example.com/v=spf1 include:... -all"]
-          # - so an allowlist that forbids spaces, or `=`, or `:`, rejects real
-          # addresses. What is checked instead is that the address starts like
-          # one and carries nothing that suggests a mangled copy-paste.
-          # Optional module path segments, each optionally indexed, then the
-          # type.name pair every address has, then an optional index whose
-          # contents are not constrained.
+          # A blacklist, not a character allowlist: an index key can hold the
+          # resource's own data, and DNS record content is near-arbitrary text,
+          # e.g. cloudflare_dns_record.this["TXT/example.com/v=spf1 include:... -all"].
+          # The regex: optional module segments (each optionally indexed), the
+          # type.name pair, then an optional index with unconstrained contents.
           ADDR_RE='^(module\.[A-Za-z_][A-Za-z0-9_-]*(\[[^]]*\])?\.)*[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_-]*(\[[^]]*\])?$'
 
           bad=()
@@ -184,7 +279,7 @@ jobs:
           set -euo pipefail
           cd "$LAYER_DIR"
           terraform init -reconfigure -input=false \
-            -backend-config="bucket=${TF_BACKEND_BUCKET}" \
+            -backend-config="bucket=${STATE_BUCKET}" \
             -backend-config="key=${STATE_KEY}" \
             -backend-config="endpoints={\"s3\":\"${TF_BACKEND_ENDPOINT}\"}"
 
@@ -239,7 +334,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo "### State forget — \`${{ inputs.account }}\` / \`${{ inputs.layer }}\`"
+            echo "### State forget — \`$RUN_LABEL\`"
             echo
             echo "- State key: \`$STATE_KEY\`"
             echo "- Dry run: \`$DRY_RUN\`"

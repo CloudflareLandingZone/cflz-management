@@ -1,0 +1,68 @@
+# Account: account_a, environment: prod - cache, transform, origin, redirect and config rules. Consumed by the rules layer only.
+#
+#   terraform -chdir=layers/rules plan \
+#     -var-file=../../accounts/account_a/account.tfvars \
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/rules.tfvars
+rule_policies = {
+  primary = {
+    zone_key = "primary"
+    cache_rules = [
+      {
+        name        = "Cache everything for anonymous visitors"
+        description = "Cache everything for anonymous visitors, ignoring query strings"
+        expression  = "not http.cookie contains \"test_primary\""
+        enabled     = true
+        cache       = true
+        cache_key = {
+          custom_key = {
+            query_string = {
+              exclude = { all = true }
+            }
+          }
+        }
+      },
+      {
+        # Signed, single-use URLs. Must follow the broad rule above: the last
+        # matching cache rule wins.
+        name       = "Bypass cache for tokenised downloads"
+        expression = "http.request.uri.path contains \"/download\" and http.request.uri.query contains \"token=\""
+        cache      = false
+      },
+      {
+        # Debug responses reflect the origin's live state, so a cached copy misleads.
+        name       = "Bypass cache for origin debug paths"
+        expression = "http.request.uri.path contains \"origin\""
+        cache      = false
+      },
+    ]
+
+    # Applied after the security phases
+    transform_rules = [
+      {
+        name       = "Remove client-supplied Forwarded header"
+        expression = "true"
+        enabled    = false
+        headers = {
+          "Forwarded" = { operation = "remove" }
+        }
+      },
+    ]
+
+    # Emergency per-hostname SSL override for an origin returning 526 under the
+    # zone's strict mode. Uncomment for the affected hostname only and delete it
+    # once the origin's certificate is valid. full still encrypts, but accepts
+    # any certificate.
+    #
+    # A hostname on a zone with no policy here needs a policy of its own for
+    # that zone, holding only config_rules.
+    #
+    # config_rules = [
+    #   {
+    #     name       = "Temporary SSL full - app.example.com"
+    #     expression = "http.host eq \"app.example.com\""
+    #     ssl        = "full"
+    #   },
+    # ]
+  }
+}

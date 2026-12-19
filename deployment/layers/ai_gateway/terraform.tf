@@ -5,9 +5,7 @@ terraform {
     cloudflare = {
       source = "cloudflare/cloudflare"
       # Not the ~> 5.7 the other layers carry: the AI Gateway resources first
-      # shipped in 5.19.0, and guardrails and spend_limits in 5.20.0. The module
-      # sets the same floor; stating it here too keeps the lock file's recorded
-      # constraint honest.
+      # shipped in 5.19.0, and guardrails and spend_limits in 5.20.0.
       version = "~> 5.20"
     }
   }
@@ -17,11 +15,11 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer:
+  # One state per layer per folder: the account folder or one environment.
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/ai_gateway.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/ai_gateway.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:
@@ -35,15 +33,13 @@ terraform {
   # also serialises per state key. See ../zones/terraform.tf for the full
   # reasoning, including why required_version is 1.12.
   #
-  # This layer's state holds no credential. It carries gateway settings, DLP
-  # profile IDs and the Logpush public key, and nothing that lets anyone call a
-  # gateway - that takes a Cloudflare token with AI Gateway Run, which this
-  # layer neither creates nor reads. The logs are a different matter: they hold
-  # prompts and responses, and live at Cloudflare, not here. See providers.tf.
+  # This layer's state holds no credential: gateway settings, DLP profile IDs
+  # and the Logpush public key. Gateway logs (prompts and responses) live at
+  # Cloudflare, not here. See providers.tf.
   #
-  # Losing this state is recoverable but not free. A rebuilt state tries to
-  # create gateways whose IDs already exist, and the API refuses them, after
-  # the plan was approved. Adopt them instead - see imports.tf.
+  # If this state is lost, a rebuilt state tries to create gateways whose IDs
+  # already exist, and the API refuses them at apply. Adopt them instead - see
+  # imports.tf.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

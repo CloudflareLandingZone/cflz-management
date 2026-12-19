@@ -1,17 +1,13 @@
 # =============================================================================
 # Give the runner's `git` read access to private module repositories.
 #
-# By default every layer sources its modules from the public Terraform
-# Registry and this action skips itself (see the end of this header). It is
-# only needed when the layers are repointed at private module repositories,
-# such as an organisation's own forks. GITHUB_TOKEN is scoped to this repository alone, so without this
-# `terraform init` falls through to interactive git auth and fails with
-# "could not read Username for 'https://github.com'".
+# Only needed when layers source modules from private repositories, such as
+# an organisation's own forks. GITHUB_TOKEN is scoped to this repository
+# alone, so without this `terraform init` falls through to interactive git
+# auth and fails with "could not read Username for 'https://github.com'".
 #
-# A GitHub App installation token is minted per run: ~1h lifetime, read-only,
-# scoped to that one repository, and revoked by the token action's post step.
-# No personal access token, so nothing is tied to a leaver and nothing expires
-# silently.
+# Mints a GitHub App installation token per run: ~1h lifetime, read-only,
+# scoped to the named repositories, revoked by the token action's post step.
 #
 # Used by every job that runs `terraform init` - _terraform-run.yml,
 # state-forget.yml, state-unlock.yml and the `validate` and `offline-plan` jobs
@@ -19,10 +15,10 @@
 # MODULES_APP_PRIVATE_KEY themselves; this action does, only when it has a
 # repository to read.
 #
-# An empty `repository` means every module comes from the public Terraform
-# Registry, which needs no credential: every step is skipped, so neither the
-# App nor its two settings have to exist. The Release Manager sets it that way
-# for a deployment released with `-ModuleSourceStyle registry`.
+# An empty `repository` (the default: every module from the public Terraform
+# Registry) skips every step, so neither the App nor its two settings have to
+# exist. The Release Manager sets it that way for a deployment released with
+# `-ModuleSourceStyle registry`.
 # =============================================================================
 name: Authenticate to the private modules repository
 description: Mint a short-lived App token for private module repositories and teach git to use it. Skips itself when there are none.

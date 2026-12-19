@@ -9,8 +9,7 @@ output "bulk_redirect_lists" {
 
     `num_items` counts every row Cloudflare holds, including rows loaded outside
     Terraform. `managed_item_count` counts only the rows this layer owns, and is
-    zero on any list whose data comes from the load step - which is the expected
-    reading, not a fault.
+    zero on any list whose data comes from the load step.
   EOT
   value = {
     for key, list in module.bulk_redirect_lists : key => {
@@ -24,7 +23,7 @@ output "bulk_redirect_lists" {
 }
 
 output "bulk_redirect_ruleset" {
-  description = "The account's http_request_redirect entry-point ruleset. `expressions` is worth reading after a first apply: it is exactly what Cloudflare evaluates, so a scope that came out wider or narrower than intended is visible here rather than in traffic. `disabled_rules` names lists that are loaded but switched off."
+  description = "The account's http_request_redirect entry-point ruleset. `expressions` is exactly what Cloudflare evaluates, including each rule's scope. `disabled_rules` names lists that are loaded but switched off."
   value = {
     ruleset_id     = module.bulk_redirect_ruleset.ruleset_id
     rule_count     = module.bulk_redirect_ruleset.rule_count

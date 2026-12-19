@@ -1,6 +1,6 @@
-# Cross-variable checks. A module block cannot carry lifecycle.precondition and
-# variable validation cannot compare two variables, so they live on a state-only
-# resource from Terraform's built-in provider. No credentials, no API calls.
+# Cross-variable checks, on a state-only resource from Terraform's built-in
+# provider because a module block cannot carry lifecycle.precondition. No
+# credentials, no API calls.
 
 resource "terraform_data" "preflight" {
   input = {
@@ -11,7 +11,7 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.dangling_zone_keys) == 0
-      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", keys(var.zones))}. Both layers must be given the same accounts/<account>/zones.tfvars."
+      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", keys(var.zones))}. Fix the key, or add the zone to zones.tfvars in the same folder as r2.tfvars."
     }
 
     precondition {
@@ -21,12 +21,12 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.public_r2_dev_buckets) == 0
-      error_message = "These buckets ask for anonymous public access on their r2.dev URL: ${join("; ", local.public_r2_dev_buckets)}. That serves every object in the bucket to anyone who knows a key, with no authentication and no cache, and Cloudflare intends it for development. Serve objects publicly through a custom_domains entry instead, or set allow_public_r2_dev_domains = true in layers/r2/defaults.auto.tfvars on a pull request that says why."
+      error_message = "These buckets ask for anonymous public access on their r2.dev URL: ${join("; ", local.public_r2_dev_buckets)}. r2.dev serves every object to anyone who knows its key, uncached, and is meant for development only. Serve objects publicly through a custom_domains entry instead, or set allow_public_r2_dev_domains = true in layers/r2/defaults.auto.tfvars."
     }
 
     precondition {
       condition     = length(local.wildcard_cors_rules) == 0
-      error_message = "These CORS rules allow every origin on the internet: ${join("; ", local.wildcard_cors_rules)}. A wildcard lets any page a visitor opens read the bucket from their browser, using their network position. List the origins that need access, or set allow_wildcard_cors_origins = true in layers/r2/defaults.auto.tfvars."
+      error_message = "These CORS rules allow every origin on the internet: ${join("; ", local.wildcard_cors_rules)}. A wildcard lets any web page read the bucket from a visitor's browser. List the origins that need access, or set allow_wildcard_cors_origins = true in layers/r2/defaults.auto.tfvars."
     }
 
     precondition {
@@ -38,7 +38,7 @@ resource "terraform_data" "preflight" {
     # bad key would otherwise surface there - after this plan was approved.
     precondition {
       condition     = length(local.resource_tag_problems) == 0
-      error_message = "resource_tags in accounts/<account>/tags.tfvars: ${join("; ", local.resource_tag_problems)}."
+      error_message = "resource_tags in tags.tfvars: ${join("; ", local.resource_tag_problems)}."
     }
   }
 }

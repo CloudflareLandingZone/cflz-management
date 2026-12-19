@@ -3,12 +3,9 @@
 # rest of the account in both directions, and the private network routes WARP
 # clients reach through either.
 #
-# I kept apart from the zerotrust layer on purpose. Access decides who may reach an
-# application; a tunnel decides what is reachable at all. Separate state and a
-# separate token mean an Access policy change cannot delete a tunnel, and a
-# tunnel change cannot loosen a policy.
-#
-# One module instance per account. Its ID comes from accounts/<account>/account.tfvars.
+# Separate from the zerotrust layer, with its own state and token: an Access
+# policy change cannot delete a tunnel, and a tunnel change cannot loosen a
+# policy.
 module "tunnel" {
   source  = "CloudflareLandingZone/lz-tunnel/cloudflare"
   version = "2.0.0"

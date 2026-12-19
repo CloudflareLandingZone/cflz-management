@@ -1,15 +1,8 @@
 # Authenticated Origin Pulls: the client certificate the Cloudflare edge
 # presents to the origin, zone-wide and per hostname.
 #
-# Its own layer rather than part of zones. Two reasons, and the second is the
-# one that settles it. Its state holds private keys, and putting them in the
-# state that also owns every zone would make the most sensitive state in the
-# repository the one most people need to plan against. And its token needs
-# SSL and Certificates:Edit but must not hold Zone:Edit or DNS:Edit - an
-# identity the origin trusts, plus the ability to repoint a hostname, is a
-# materially bigger prize than either on its own.
-#
-# One module instance per zone.
+# Kept out of the zones layer: its state holds private keys, and its token must
+# not hold Zone:Edit or DNS:Edit (see providers.tf).
 module "origin_pulls" {
   source  = "CloudflareLandingZone/lz-authenticated-origin-pulls/cloudflare"
   version = "1.0.0"

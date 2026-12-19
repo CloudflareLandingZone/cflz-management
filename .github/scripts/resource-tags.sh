@@ -8,23 +8,18 @@
 #   $ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
 #       .github/scripts/resource-tags.sh ./resource-tags
 #
-# WHY THIS IS NOT TERRAFORM
-# -------------------------
-# The Cloudflare provider has no tagging resource (none as of 5.24.0). The
-# Tagging API is in public beta.
+# Not Terraform: the Cloudflare provider has no tagging resource (none as of
+# 5.24.0). The Tagging API is in public beta.
 #
 # WHAT IT DOES TO A RESOURCE
 # --------------------------
 # Cloudflare's PUT replaces a resource's whole tag set; there is no PATCH. So a
 # tag added in the dashboard to a resource in a manifest is removed here. A
-# resource NOT in any manifest is never touched - a Worker deployed with
-# wrangler from its own repository, a zone owned elsewhere, anything this
-# pipeline has not been told about.
+# resource NOT in any manifest is never touched.
 #
-# Reads first and writes only what differs, so a run with nothing to change
-# makes no writes and says so. A 500 on the read is taken to mean "never
-# tagged", which is the beta's answer for that case. The PUT that follows is
-# idempotent, so a genuine 500 costs one redundant write, never a wrong one.
+# Reads first and writes only what differs. A 500 on the read is taken to mean
+# "never tagged", which is the beta's answer for that case; the PUT is
+# idempotent, so a genuine 500 costs one redundant write.
 #
 # MANIFEST SHAPE - one file per layer, from `terraform output -json resource_tags`
 #   { "account_id": "<32 hex>", "layer": "zones",
@@ -49,10 +44,8 @@ MANIFEST_DIR="${1:?usage: resource-tags.sh <manifest_dir>}"
 DRY_RUN="${DRY_RUN:-0}"
 CF_API_BASE="${CF_API_BASE:-https://api.cloudflare.com/client/v4}"
 
-# Cloudflare allows 1200 requests per 5 minutes per credential, which is 4/s.
-# This job's token is its own credential, so it is not competing with a
-# Terraform run, and a fixed interval keeps it under the ceiling without the
-# rate limiter the Terraform runs need.
+# Cloudflare allows 1200 requests per 5 minutes per credential (4/s). This
+# job's token is its own credential, so a fixed interval is enough.
 REQUEST_INTERVAL="${REQUEST_INTERVAL:-0.3}"
 MAX_RETRIES="${MAX_RETRIES:-5}"
 
@@ -173,8 +166,7 @@ api() {
   done
 }
 
-# The API's own error messages, for a failure line. Never the request, which
-# holds nothing secret but is not needed either.
+# The API's own error messages, for a failure line.
 api_errors() {
   local detail
   detail="$(jq -r '[.errors[]? | ((.code | tostring) + " " + .message)] | join("; ")' "$WORK_DIR/response" 2>/dev/null || true)"
@@ -189,11 +181,9 @@ uri() { jq -rn --arg v "$1" '$v | @uri'; }
 # ---------------------------------------------------------------------------
 # Reconcile.
 # ---------------------------------------------------------------------------
-# address, type, id, zone_id, tags. Tags travel base64-encoded so a tab or a
-# newline in a value cannot split the row. An account-scoped resource has no
-# zone_id and travels as "-" rather than as an empty field: tab is IFS
-# whitespace, so `read` collapses two adjacent tabs into one and the tags would
-# slide into the zone_id slot.
+# address, type, id, zone_id, tags. Tags are base64-encoded so a tab or a
+# newline in a value cannot split the row. A missing zone_id is "-", not empty:
+# tab is IFS whitespace, so `read` would collapse the empty field.
 mapfile -t rows < <(jq -rs '
   [.[].resources[]]
   | sort_by(.address)[]

@@ -4,7 +4,7 @@
 # API. This resolves each bucket's complete tag set from var.resource_tags and
 # outputs it with the bucket ID; .github/scripts/resource-tags.sh applies it
 # after the apply, from a job holding a token of its own. The precedence rules
-# are in accounts/<account>/tags.tfvars.
+# are at the top of each folder's tags.tfvars.
 #
 # When the provider ships a tagging resource, for_each it over
 # local.r2_bucket_resource_tags here and retire the script.

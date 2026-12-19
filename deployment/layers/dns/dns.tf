@@ -1,4 +1,3 @@
-# DNS records
 module "dns" {
   source  = "CloudflareLandingZone/lz-dns-records/cloudflare"
   version = "1.0.0"

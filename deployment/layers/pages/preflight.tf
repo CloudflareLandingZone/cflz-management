@@ -10,7 +10,7 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.dangling_zone_keys) == 0
-      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Both layers must be given the same accounts/<account>/zones.tfvars."
+      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Fix the key, or add the zone to zones.tfvars in the same folder as pages.tfvars."
     }
 
     precondition {
@@ -20,7 +20,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.unmanaged_hostnames) == 0
-      error_message = "These custom domains name no zone_key, so no CNAME will point at the project: ${join("; ", local.unmanaged_hostnames)}. Adding a domain through the API does not create the record, so it would sit at \"pending\" and never serve. Add the zone_key from zones.tfvars, or set allow_unmanaged_pages_hostnames = true in layers/pages/defaults.auto.tfvars if the record really is managed elsewhere."
+      error_message = "These custom domains name no zone_key, so no CNAME will point at the project: ${join("; ", local.unmanaged_hostnames)}. Without one the domain stays at \"pending\". Add the zone_key from zones.tfvars, or set allow_unmanaged_pages_hostnames = true in layers/pages/defaults.auto.tfvars if the record is managed elsewhere."
     }
 
     precondition {
@@ -35,17 +35,17 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.unprotected_previews) == 0
-      error_message = "These projects publish preview deployments with access_protection = \"none\": ${join(", ", local.unprotected_previews)}. Every branch pushed would be public on *.<project>.pages.dev, including work nobody meant to show. Set access_protection = \"previews\" (or \"all\") and add the entry from the pages_access_applications output to zerotrust.tfvars, set source.preview_deployment_setting = \"none\", or set allow_unprotected_previews = true in layers/pages/defaults.auto.tfvars on a pull request that says why."
+      error_message = "These projects publish preview deployments with access_protection = \"none\": ${join(", ", local.unprotected_previews)}. Every pushed branch would be public on *.<project>.pages.dev. Set access_protection = \"previews\" (or \"all\") and add the entry from the pages_access_applications output to zerotrust.tfvars, set source.preview_deployment_setting = \"none\", or set allow_unprotected_previews = true in layers/pages/defaults.auto.tfvars."
     }
 
     precondition {
       condition     = length(local.missing_secrets) == 0
-      error_message = "These secret_names have no value in TF_VAR_pages_project_secrets: ${join(", ", local.missing_secrets)}. Add them to the <account>-plan environment's TF_VAR_PAGES_PROJECT_SECRETS - see VARIABLES_AND_SECRETS.md. The plan, not apply, is what reads it."
+      error_message = "These secret_names have no value in TF_VAR_pages_project_secrets: ${join(", ", local.missing_secrets)}. Add them to TF_VAR_PAGES_PROJECT_SECRETS in the folder's plan environment (<account>-plan or <account>-<env>-plan) - see VARIABLES_AND_SECRETS.md. The plan, not apply, is what reads it."
     }
 
     precondition {
       condition     = length(local.orphaned_secrets) == 0
-      error_message = "TF_VAR_pages_project_secrets holds values no project declares: ${join(", ", local.orphaned_secrets)}. A secret against the wrong key is a live credential sitting in an environment and doing nothing, while the project it was meant for runs without it. Add the name to that environment's secret_names, or remove the value."
+      error_message = "TF_VAR_pages_project_secrets holds values no project declares: ${join(", ", local.orphaned_secrets)}. If a key is misspelled, the project it was meant for runs without it. Add the name to that environment's secret_names, or remove the value."
     }
 
     # Not gated. There is no configuration in which this is safe.
@@ -56,7 +56,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.credential_like_plain_env_vars) == 0
-      error_message = "These plain env vars look like credentials: ${join(", ", local.credential_like_plain_env_vars)}. A plain value is readable in the dashboard, the API and every plan of this layer. Move it to secret_names and TF_VAR_PAGES_PROJECT_SECRETS, or, if it genuinely is not a secret, set allow_credential_like_plain_env_vars = true in layers/pages/defaults.auto.tfvars on a pull request that says why."
+      error_message = "These plain env vars look like credentials: ${join(", ", local.credential_like_plain_env_vars)}. A plain value is readable in the dashboard, the API and every plan of this layer. Move it to secret_names and TF_VAR_PAGES_PROJECT_SECRETS, or, if it is not a secret, set allow_credential_like_plain_env_vars = true in layers/pages/defaults.auto.tfvars."
     }
   }
 }

@@ -1,10 +1,8 @@
 # Adopting AI gateways and dynamic routes that already exist.
 #
-# WHY THIS FILE EXISTS
-# Gateways are usually created in the dashboard the first time somebody points
-# an SDK at one. A gateway ID is unique per account, so the first apply of this
-# layer against one that already exists does not create a duplicate - it fails,
-# after the plan was approved. List what is there first:
+# Gateways are often created in the dashboard. A gateway ID is unique per
+# account, so the first apply against one that already exists fails at apply.
+# List what is there first:
 #
 #   curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
 #     "https://api.cloudflare.com/client/v4/accounts/<account_id>/ai-gateway/gateways?per_page=50" \
@@ -18,19 +16,19 @@
 #
 # For each gateway that matches one in ai_gateway.tfvars, add its logical key
 # to ai_gateway_import_keys; for each route to adopt, add an entry to
-# ai_gateway_route_import_ids. Both go in that account's ai_gateway.tfvars,
-# never in this file: every account runs this same code, so an ID written here
-# would be imported in every account. The gateway import id is
-# "<account_id>/<gateway_id>" and the route one is
+# ai_gateway_route_import_ids. Both go in the ai_gateway.tfvars that declares
+# the gateway, never in this file: every folder that runs this layer runs this
+# code, so an ID written here would be imported in all of them. The gateway
+# import id is "<account_id>/<gateway_id>" and the route one is
 # "<account_id>/<gateway_id>/<route_id>" - the route's generated ID, not its
-# name. An entry is a no-op once the resource is in state. `import` blocks are resolved at plan time, so the saved plan the
-# pipeline applies already carries the import - no `terraform import` CLI run
-# and no local init.
+# name. An entry is a no-op once the resource is in state. `import` blocks are
+# resolved at plan time, so the saved plan the pipeline applies already carries
+# the import - no `terraform import` CLI run and no local init.
 #
-# Read the first plan after this lands before approving it. It reconciles what
-# is at Cloudflare today against ai_gateway.tfvars, so a setting somebody
-# changed in the dashboard shows up there as a change back. Three of those are
-# worth looking for by name:
+# Read the first plan after adding an import before approving it. It
+# reconciles what is at Cloudflare today against ai_gateway.tfvars, so a
+# setting changed in the dashboard shows up there as a change back. Three to
+# look for by name:
 #   - workers_ai_billing_mode. Provider 5.23 can only send "postpaid", so a
 #     gateway switched to Unified Billing in the dashboard is switched back by
 #     the first apply that touches it, and the plan shows it as a one-word diff.
@@ -39,13 +37,11 @@
 #     the apply replaces the rule with a new one under a new ID.
 #   - a route's elements. Import a route only once its elements in
 #     ai_gateway.tfvars match the dashboard's JSON view exactly. Element changes
-#     normally replace the route (see modules/ai_gateway/main.tf), but an
-#     import creates the revision hash that triggers that from scratch, and a
-#     new hash does not trigger anything. So an adopted route whose elements
-#     differ shows an in-place update instead - one the API ignores, on every
-#     plan. If that happens, remove the import, delete the route in the
-#     dashboard and let this layer create it; requests naming it fail in the
-#     gap.
+#     normally replace the route, but an import starts the revision hash that
+#     triggers that from scratch, so an adopted route whose elements differ
+#     shows an in-place update the API ignores, on every plan. To fix it,
+#     remove the import, delete the route in the dashboard and let this layer
+#     create it; requests naming it fail in the gap.
 #
 # A route containing a percentage split cannot be adopted at all: the provider
 # cannot represent that element type. Leave such a route out of this layer.

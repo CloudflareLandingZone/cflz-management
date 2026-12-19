@@ -6,10 +6,12 @@
 # It declares projects. It does not deploy a build, and it does not write the
 # Access application that protects one - see outputs.tf for the hand-over.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars   - the zone inventory, for custom domains
-#   accounts/<account>/pages.tfvars   - the projects
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   zones.tfvars   - the zone inventory, for custom domains
+#   pages.tfvars   - the projects
 #
 # Secrets, never in a file:
 #   TF_VAR_pages_project_secrets      - encrypted env vars, per project and environment
@@ -34,10 +36,8 @@ variable "zones" {
     two layers' states independent.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) Unused here, and declared only so that the shared
-                      inventory file can carry it for the layers that do gate on
-                      it. Terraform rejects a .tfvars attribute the variable type
-                      does not declare.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -204,10 +204,10 @@ variable "pages_project_import_keys" {
     create: keys from pages_projects. The import uses that entry's name, since
     a project's ID is its name. See imports.tf.
 
-    Set per account, in pages.tfvars: this layer's code is shared by every
-    account, so an adoption written into imports.tf itself would be attempted
-    in all of them. An entry is a no-op once the project is in state, and can
-    be removed after the apply that adopts it.
+    Set in the pages.tfvars that declares the project: this layer's code is
+    shared by every folder that runs it, so an adoption written into imports.tf
+    itself would be attempted in all of them. An entry is a no-op once the
+    project is in state, and can be removed after the apply that adopts it.
   EOT
   type        = set(string)
   default     = []
@@ -224,7 +224,7 @@ variable "pages_domain_import_hostnames" {
     state rather than add again: a key from pages_projects => hostnames from
     that project's custom_domains. See imports.tf.
 
-    Set per account, in pages.tfvars, for the same reason as
+    Set in pages.tfvars, for the same reason as
     pages_project_import_keys.
   EOT
   type        = map(set(string))
@@ -250,7 +250,7 @@ variable "pages_dns_record_import_ids" {
     existing ID. Only for a custom domain with a zone_key, since only those get
     a record from this layer. See imports.tf.
 
-    Set per account, in pages.tfvars, for the same reason as
+    Set in pages.tfvars, for the same reason as
     pages_project_import_keys.
   EOT
   type        = map(map(string))
@@ -292,9 +292,9 @@ variable "pages_project_secrets" {
 
     THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
     TF_VAR_pages_project_secrets, mapped in _terraform-run.yml from the
-    <account>-plan environment's TF_VAR_PAGES_PROJECT_SECRETS secret - the plan
-    environment, not the apply one, because apply runs a saved plan file and
-    never re-reads TF_VAR_:
+    TF_VAR_PAGES_PROJECT_SECRETS secret of the folder's plan environment
+    (<account>-plan or <account>-<env>-plan) - the plan environment, not the
+    apply one, because apply runs a saved plan file and never re-reads TF_VAR_:
 
       TF_VAR_pages_project_secrets={"admin_portal":{"production":{"SESSION_SECRET":"<value>"}}}
 

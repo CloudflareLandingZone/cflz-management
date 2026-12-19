@@ -1,12 +1,14 @@
-# Account: account_a - Cloudflare resource tags. Consumed by the zones,
-# zerotrust, r2, workers and d1 layers, each of which tags only the resources it
-# owns, from its own section below.
+# Account: account_a - Cloudflare resource tags for the platform scope. Consumed
+# here by the zerotrust layer, which tags the Access applications it owns.
+#
+# Each environment folder has a tags.tfvars of its own for the zones, buckets,
+# Workers and databases it deploys - see prod/tags.tfvars. Nothing here is
+# inherited by an environment.
 #
 # Precedence, later wins:
 #   defaults -> <type>.defaults -> <type>.resources[<key>] -> pipeline keys
 #
-# - Resource keys are the logical keys from zones.tfvars, zerotrust.tfvars,
-#   r2.tfvars, workers.tfvars and d1.tfvars - not names, not IDs.
+# - Resource keys are the logical keys from zerotrust.tfvars - not names, not IDs.
 # - A null value drops a key an earlier level set.
 # - `managed-by` and `layer` are set by the pipeline on every resource and
 #   cannot be set here.
@@ -20,21 +22,8 @@ resource_tags = {
   # A value outside its list fails the plan, so "prod" and "production" cannot
   # split one filter into two.
   allowed_values = {
-    environment = ["dev", "stage", "prod"]
+    environment = ["dev", "test", "prod"]
     team        = ["platform", "web", "security"]
-  }
-
-  # ---------------------------------------------------------------------------
-  # Zones
-  # ---------------------------------------------------------------------------
-  zones = {
-    # Any zone not listed below is tagged prod.
-    defaults = { environment = "prod" }
-
-    resources = {
-      primary     = { team = "web" }
-      test_domain = { environment = "dev" }
-    }
   }
 
   # ---------------------------------------------------------------------------
@@ -44,64 +33,6 @@ resource_tags = {
   access_applications = {
     resources = {
       grafana = { environment = "prod" }
-    }
-  }
-
-  # ---------------------------------------------------------------------------
-  # R2 buckets
-  # ---------------------------------------------------------------------------
-  r2_buckets = {
-    defaults = { environment = "prod" }
-
-    resources = {
-      public_assets = { team = "web" }
-      log_archive   = { team = "security" }
-    }
-  }
-
-  # ---------------------------------------------------------------------------
-  # KV namespaces
-  # ---------------------------------------------------------------------------
-  kv_namespaces = {
-    defaults = { environment = "prod" }
-
-    resources = {
-      # Shared by every environment, so the type default is dropped rather than
-      # tagging it as one of them.
-      cache = { environment = null }
-    }
-  }
-
-  # ---------------------------------------------------------------------------
-  # D1 databases
-  # ---------------------------------------------------------------------------
-  d1_databases = {
-    defaults = { environment = "prod" }
-
-    resources = {
-      telemetry = { team = "platform" }
-    }
-  }
-
-  # ---------------------------------------------------------------------------
-  # Queues
-  # ---------------------------------------------------------------------------
-  queues = {
-    defaults = { environment = "prod" }
-
-    resources = {
-      telemetry     = { team = "platform" }
-      telemetry_dlq = { team = "platform" }
-    }
-  }
-
-  # ---------------------------------------------------------------------------
-  # Workers
-  # ---------------------------------------------------------------------------
-  worker_scripts = {
-    resources = {
-      security_headers    = { environment = "prod", team = "web" }
-      telemetry_processor = { environment = "prod", team = "platform" }
     }
   }
 }

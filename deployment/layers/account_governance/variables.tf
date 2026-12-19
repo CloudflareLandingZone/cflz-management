@@ -4,9 +4,8 @@
 #   accounts/<account>/account_governance.tfvars
 #
 # Operators name roles, permission groups and resource groups. The IDs behind
-# those names are per-account and are resolved here through the Cloudflare API
-# (permission_lookup.tf), so nothing in an account tree carries a 32-character
-# hex string nobody can read.
+# those names are per-account and are resolved through the Cloudflare API in
+# permission_lookup.tf.
 variable "cloudflare_account_id" {
   type        = string
   description = <<-EOT
@@ -141,7 +140,7 @@ variable "user_groups" {
 
   validation {
     condition     = alltrue([for g in var.user_groups : length(g.policies) > 0])
-    error_message = "Each user_groups entry must declare at least one policy. A group with no policies grants nothing, and its members would be added to it for no effect."
+    error_message = "Each user_groups entry must declare at least one policy."
   }
 
   validation {
@@ -162,13 +161,12 @@ variable "default_role_names" {
     Roles given to any member that names none of its own. The default is
     Cloudflare's least privileged account role: it is enough to satisfy the API,
     which rejects a member holding no role at all, and grants nothing beyond
-    signing in. Everything the person actually needs then arrives through a user
-    group, where it is named once and auditable in one place.
+    signing in.
   EOT
 
   validation {
     condition     = length(var.default_role_names) > 0
-    error_message = "default_role_names must name at least one role. Cloudflare rejects a member with no roles, so a member that names none would fail mid-apply instead."
+    error_message = "default_role_names must name at least one role: Cloudflare rejects a member with no roles."
   }
 }
 
@@ -179,10 +177,8 @@ variable "restricted_role_names" {
     Roles this layer refuses to assign. The plan fails naming the member and the
     role, whether it was requested by name or by ID.
 
-    Super Administrator is restricted by default because it is the one role that
-    can rewrite the account's own access model, including removing the people who
-    would notice. Granting it should be a deliberate edit to this list on a pull
-    request that says why, not a one-word addition to an account tree.
+    Super Administrator is restricted by default: it can rewrite the account's
+    own access model.
 
     Emptying the list disables the check.
   EOT
@@ -197,8 +193,7 @@ variable "allowed_email_domains" {
     default, allows any domain.
 
     Set it wherever the account should only ever be reachable by staff of one
-    organisation: it turns a mistyped or unexpected external address into a
-    failed plan rather than an invitation nobody notices.
+    organisation; any other address then fails the plan.
   EOT
 
   validation {

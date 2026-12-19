@@ -2,7 +2,6 @@
 #
 #   terraform -chdir=layers/logpush plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
 #     -var-file=../../accounts/account_a/logpush.tfvars
 #
 # ENTERPRISE ONLY. On an account without Logpush, leave `logpush_jobs = {}`.
@@ -15,7 +14,6 @@
 #   {"audit_archive":"r2://...","gateway_http_siem":"splunk://..."}
 #
 logpush_jobs = {
-  # The account audit trail
   audit_archive = {
     name    = "account-a-audit-archive"
     dataset = "audit_logs"
@@ -57,7 +55,11 @@ logpush_jobs = {
     }
   }
 
-  # A zone-scoped job needs its zone on Enterprise, currently not setting any zones as Enterprise on this example.
+  # A zone-scoped job belongs in the environment folder that owns the zone
+  # (prod/logpush.tfvars, next to prod/zones.tfvars), not here: this folder has
+  # no zone inventory. It also needs its zone on Enterprise, which no zone in
+  # this example is. In an environment the secret below goes in
+  # account_a-<env>-plan.
   #
   # An S3 destination carries no credential - the bucket policy lets
   # Cloudflare's Logpush user put objects - so it is committed here. Cloudflare

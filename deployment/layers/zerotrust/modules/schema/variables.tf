@@ -1,16 +1,13 @@
 # The type of an Access group, an Access policy and the rule sets inside them,
 # as an account tree writes them.
 #
-# This exists because Terraform has no type aliases. A group has three rule
-# sets and so does a policy, all six the same object, and declared on the
-# layer's variables that object is written out six times and kept in step by
-# hand. Here it is written once: the layer flattens the six positions into one
+# Terraform has no type aliases, so the rule set object (include, exclude and
+# require on both groups and policies) is declared once here rather than six
+# times on the layer's variables. The layer flattens the six positions into one
 # map and passes it through var.rule_sets.
 #
-# Nothing in here creates anything. Each output is its variable, after
-# Terraform has converted it to the declared type, filled in the defaults and
-# run the validation rules - which is all a typed variable on the layer would
-# have done.
+# Creates nothing. Each output is its variable after type conversion, defaults
+# and validation.
 #
 # modules/zerotrust has a schema module of its own. The two differ in the
 # attributes that carry a reference: keys here, Cloudflare names there.
@@ -141,6 +138,6 @@ variable "rule_sets" {
       for path, rule in var.rule_sets : length(rule.group_keys) == 0
       if startswith(path, "access_groups.")
     ])
-    error_message = "access_groups[*] rules must not use group_keys. A group referencing another group created by this layer is a Terraform dependency cycle, not something Cloudflare would report. Use group_ids for a group managed elsewhere, or merge the two rule sets."
+    error_message = "access_groups[*] rules must not use group_keys: a group referencing another group in this layer is a Terraform dependency cycle. Use group_ids for a group managed elsewhere, or merge the two rule sets."
   }
 }
