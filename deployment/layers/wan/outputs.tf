@@ -4,7 +4,7 @@ output "gre_tunnels" {
 }
 
 output "ipsec_tunnels" {
-  description = "Per-IPsec-tunnel identifiers and addressing, keyed on tunnel name. No pre-shared key: a credential does not belong in an output, which ends up in a plan comment on a pull request. `psk_last_generated_on` is the closest thing available - it moves when the key changes."
+  description = "Per-IPsec-tunnel identifiers and addressing, keyed on tunnel name. Excludes the pre-shared key. `psk_last_generated_on` changes when the key changes."
   value       = module.wan.ipsec_tunnels
 }
 
@@ -19,6 +19,6 @@ output "bgp_status" {
 }
 
 output "tunnel_names_by_key" {
-  description = "Logical key => Cloudflare tunnel name, for both tunnel types. The translation between what an account tree says and what the dashboard shows."
+  description = "Logical key => Cloudflare tunnel name, for both tunnel types."
   value       = local.tunnel_names_by_key
 }

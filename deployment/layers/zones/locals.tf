@@ -1,13 +1,12 @@
-# Joins the zone inventory to its configuration and applies platform defaults, so zones.tf reads as a plain module call.
+# Joins the zone inventory to its configuration and applies platform defaults.
 
 locals {
   zones = {
     for key, zone in var.zones : key => {
       domain_name = zone.domain_name
 
-      # A zone with no zone_config entry is legitimate - it gets the platform
-      # baseline and no DNS records. lookup() rather than an index so that case
-      # does not error.
+      # A zone with no zone_config entry is valid: it gets the platform baseline
+      # and no DNS records, hence try() rather than an index.
       zone_type        = coalesce(try(var.zone_config[key].zone_type, null), "full")
       paused           = coalesce(try(var.zone_config[key].paused, null), false)
       ssl_mode         = coalesce(try(var.zone_config[key].ssl_mode, null), var.default_ssl_mode)
@@ -45,8 +44,8 @@ locals {
     if !contains(keys(var.zones), key)
   ]
 
-  # Zones whose plan this run would change. Surfaced in preflight.tf because a
-  # rate plan change is a billing event, and a plan output showing a subscription change among a hundred DNS records is easy to miss.
+  # Zones whose rate plan this run manages. preflight.tf warns about them
+  # because a plan change is a billing event.
   subscription_managed_zones = [
     for key, zone in local.zones : "${key} (${zone.domain_name}) -> ${zone.zone_tier}"
     if zone.manage_subscription

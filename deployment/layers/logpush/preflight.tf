@@ -7,7 +7,7 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.dangling_zone_keys) == 0
-      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Both layers must be given the same accounts/<account>/zones.tfvars."
+      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", sort(keys(var.zones)))}. Fix the key, or add the zone to zones.tfvars in the same folder as logpush.tfvars."
     }
 
     precondition {
@@ -27,17 +27,17 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.underpowered_zone_jobs) == 0
-      error_message = "These zone-scoped jobs target a zone below logpush_min_zone_tier (\"${var.logpush_min_zone_tier}\"): ${join("; ", local.underpowered_zone_jobs)}. Zone Logpush is an Enterprise entitlement and Cloudflare refuses the job on a lower plan, at apply. Either set the zone's real zone_tier in zones.tfvars, drop the job, or lower logpush_min_zone_tier if your contract genuinely entitles the plan it is on."
+      error_message = "These zone-scoped jobs target a zone below logpush_min_zone_tier (\"${var.logpush_min_zone_tier}\"): ${join("; ", local.underpowered_zone_jobs)}. Zone Logpush needs Enterprise, and Cloudflare refuses the job at apply. Set the zone's real zone_tier in zones.tfvars, drop the job, or lower logpush_min_zone_tier if your contract entitles the zone's plan."
     }
 
     precondition {
       condition     = length(local.committed_credentials) == 0
-      error_message = "These jobs commit a credential in destination_conf: ${join("; ", local.committed_credentials)}. The value is not shown. Remove destination_conf from logpush.tfvars, supply the whole URI as TF_VAR_logpush_destination_secrets under the same key, and rotate the credential - it is in git history now, not just in this commit."
+      error_message = "These jobs commit a credential in destination_conf: ${join("; ", local.committed_credentials)}. The value is not shown. Remove destination_conf from logpush.tfvars, supply the whole URI as TF_VAR_logpush_destination_secrets under the same key, and rotate the credential, as it is in git history."
     }
 
     precondition {
       condition     = length(local.jobs_without_destination) == 0
-      error_message = "These jobs have no destination: ${join("; ", local.jobs_without_destination)}. Give destination_conf in logpush.tfvars for one with no credential in it, or supply it as TF_VAR_logpush_destination_secrets under the same key - from the <account>-plan environment, which runs the plan that reads it."
+      error_message = "These jobs have no destination: ${join("; ", local.jobs_without_destination)}. Give destination_conf in logpush.tfvars for one with no credential in it, or supply it as TF_VAR_logpush_destination_secrets under the same key in the folder's plan environment (<account>-plan or <account>-<env>-plan)."
     }
 
     precondition {
@@ -52,22 +52,22 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.orphaned_ownership_challenges) == 0
-      error_message = "logpush_ownership_challenges holds entries for keys that are not in var.logpush_jobs: ${join(", ", local.orphaned_ownership_challenges)}. Either the job was removed or the key is misspelled, and the job it was meant for will be refused by Cloudflare without it."
+      error_message = "logpush_ownership_challenges holds entries for keys that are not in var.logpush_jobs: ${join(", ", local.orphaned_ownership_challenges)}. Fix the misspelled key, or remove the entry if its job was removed. Cloudflare refuses a job that needs a challenge and has none."
     }
 
     precondition {
       condition     = length(local.insecure_destinations) == 0
-      error_message = "These jobs push over plain http:// or with insecure-skip-verify=true: ${join("; ", local.insecure_destinations)}. Logs carry client IPs, identities and URLs; unencrypted they cross the internet readable, and unverified they go to whatever answers on that address. Use https:// with a valid certificate, or set allow_insecure_logpush_destinations = true in layers/logpush/defaults.auto.tfvars on a pull request that says why."
+      error_message = "These jobs push over plain http:// or with insecure-skip-verify=true: ${join("; ", local.insecure_destinations)}. Logs carry client IPs, identities and URLs. Use https:// with a valid certificate, or set allow_insecure_logpush_destinations = true in layers/logpush/defaults.auto.tfvars."
     }
 
     precondition {
       condition     = length(local.sampled_jobs) == 0
-      error_message = "These jobs sample their output: ${join("; ", local.sampled_jobs)}. A sampled log drops events at random, and the one that matters in an incident is as likely to go as any other. Remove sample_rate, or set allow_logpush_sampling = true in layers/logpush/defaults.auto.tfvars for a feed that is analytics rather than evidence."
+      error_message = "These jobs sample their output: ${join("; ", local.sampled_jobs)}. A sampled log drops events at random. Remove sample_rate, or set allow_logpush_sampling = true in layers/logpush/defaults.auto.tfvars for a feed that is analytics rather than evidence."
     }
 
     precondition {
       condition     = length(local.missing_required_datasets) == 0
-      error_message = "This account pushes no enabled account-scoped job for these required datasets: ${join(", ", local.missing_required_datasets)}. required_logpush_account_datasets in layers/logpush/defaults.auto.tfvars makes them mandatory for every account. Add a job for each to accounts/<account>/logpush.tfvars."
+      error_message = "The account folder pushes no enabled account-scoped job for these required datasets: ${join(", ", local.missing_required_datasets)}. required_logpush_account_datasets (in this logpush.tfvars or layers/logpush/defaults.auto.tfvars) makes them mandatory. Add a job for each to the account folder's logpush.tfvars."
     }
   }
 }

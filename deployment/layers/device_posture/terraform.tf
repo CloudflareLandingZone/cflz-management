@@ -31,13 +31,10 @@ terraform {
   # also serialises per state key. See ../zones/terraform.tf for the full
   # reasoning, including why required_version is 1.12.
   #
-  # THIS LAYER'S STATE HOLDS THIRD-PARTY CREDENTIALS. Every service provider
-  # integration's secret - an Intune app registration's client secret, a
-  # CrowdStrike API client, a SentinelOne service user's API token, an Access
-  # service token for a custom integration - is recorded in plain text, because
-  # Terraform records what it sent. Each one reads device inventory out of an
-  # MDM or EDR. Treat a leak of this state, or of a saved plan of this layer, as
-  # a compromise of every one of them, and rotate them at the provider.
+  # THIS LAYER'S STATE HOLDS THIRD-PARTY CREDENTIALS: every service provider
+  # integration's secret, in plain text. Treat a leak of this state, or of a
+  # saved plan of this layer, as a compromise of all of them, and rotate them at
+  # the provider.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2
   # dependency. Uncomment for any real deployment.

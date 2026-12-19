@@ -4,7 +4,6 @@ locals {
     if contains([for p in var.waf_policies : p.zone_key], key)
   }
 
-  # Only the zones that need one are enumerated
   zones_with_managed_rulesets = {
     for key, zone in var.zones : key => zone
     if contains([
@@ -103,8 +102,7 @@ locals {
     }
   }
 
-  # Same ranking as locals.tf in the zone_rules module. Duplicated rather than
-  # shared because a layer cannot read another layer's locals
+  # Keep in step with the ranking in the zone_rules module's locals.tf.
   tier_rank = {
     free                = 0
     partners_free       = 0

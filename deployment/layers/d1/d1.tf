@@ -1,5 +1,3 @@
-# One D1 database per d1_databases entry.
-#
 # The database is the only thing Terraform owns. Its tables come from
 # migrations/<key>/, applied by .github/scripts/d1-migrations.sh straight after
 # this layer's apply, and its rows belong to the application.

@@ -21,7 +21,8 @@ crash.*.log
 *.tfvars.json
 !*.tfvars.example
 
-# Exceptions: the per-layer platform baselines and the per-account config trees.
+# Exceptions: the per-layer platform baselines and the per-account config trees,
+# environment folders included.
 #
 # The layer defaults are customer-agnostic - no account IDs, no customer names.
 # The account trees DO carry account IDs and domains: those are configuration, not
@@ -30,6 +31,8 @@ crash.*.log
 # change to these files with that distinction in mind.
 !deployment/layers/*/defaults.auto.tfvars
 !deployment/accounts/*/*.tfvars
+# One level deeper: an account's environment folders (prod, dev, test, ...).
+!deployment/accounts/*/*/*.tfvars
 
 # Operator-local overrides and real tenant values: never committable, anywhere.
 # Re-stated after the exceptions above so no negation can reach them.

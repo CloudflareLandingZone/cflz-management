@@ -1,8 +1,5 @@
-# Account memberships, user groups and group membership.
-#
-# One module instance per account, because one Cloudflare account is one set of
-# people. There is no for_each here: the account is the run, and its ID comes
-# from accounts/<account>/account.tfvars.
+# Account memberships, user groups and group membership. One instance per run;
+# the account ID comes from accounts/<account>/account.tfvars.
 module "account_governance" {
   source  = "CloudflareLandingZone/lz-account-governance/cloudflare"
   version = "1.0.0"

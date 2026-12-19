@@ -15,12 +15,7 @@
 #   curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
 #     "https://api.cloudflare.com/client/v4/zones/<zone_id>/rulesets/phases/<phase>/entrypoint" \
 #     | jq '.result.rules[] | {description, enabled, expression, action_parameters}'
-#
-# Config rules are covered because an urgent per-hostname override, such as an
-# SSL mode for an origin returning 526, is often made by hand in the dashboard
-# first - and that entry point would otherwise block the Terraform one.
 
-# Every ruleset on each zone with redirect or config rules
 data "cloudflare_rulesets" "this" {
   for_each = local.zones_with_adopted_phases
 
@@ -28,8 +23,7 @@ data "cloudflare_rulesets" "this" {
 }
 
 import {
-  # Only zones that already have an entry point. Once it is in state this is a
-  # no-op, including for the entry points this layer created itself.
+  # No-op once the entry point is in state, including ones this layer created.
   for_each = {
     for key, ruleset_id in local.existing_redirect_entrypoints : key => ruleset_id
     if ruleset_id != null

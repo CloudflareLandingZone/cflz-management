@@ -8,9 +8,9 @@
 # The modules themselves are linted by each terraform-cloudflare-lz-* repository's own CI.
 
 config {
-  # `local` rather than `all`: the lint job deliberately does not run
-  # `terraform init`, so no remote module is on disk to descend into. `all`
-  # would fail on the first git:: source instead of linting what is here.
+  # `local` rather than `all`: the lint job does not run `terraform init`, so
+  # no Registry module is on disk to descend into. `all` would fail on the
+  # first remote module instead of linting what is here.
   call_module_type = "local"
 }
 
@@ -47,11 +47,9 @@ rule "terraform_required_providers" {
   enabled = true
 }
 
-# Every layer sources its modules from the modules repository unpinned, and each
-# one carries a comment showing the `?ref=vX.Y.Z` form to switch to. That pin is
-# a deliberate, separate decision - see deployment/README.md - so until it is
-# taken this rule reports thirteen known warnings and nothing else, which trains
-# people to ignore lint output. Re-enable it the moment the layers pin a tag.
+# This rule only checks git and Mercurial sources. Every layer sources its
+# modules from the Terraform Registry at a pinned `version`, which the
+# recommended preset's terraform_module_version rule already checks.
 rule "terraform_module_pinned_source" {
   enabled = false
 }

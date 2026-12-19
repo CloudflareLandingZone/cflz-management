@@ -9,31 +9,19 @@
 #   $ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
 #       .github/scripts/d1-migrations.sh deployment/layers/d1
 #
-# WHY THIS IS NOT TERRAFORM
-# -------------------------
-# A migration is an ordered, one-way change to data. Terraform reconciles a
-# desired state: it has no concept of "0003 ran, 0004 has not", it cannot apply
-# two files in order, and a resource removed from configuration is a resource it
-# proposes to destroy. Modelling `CREATE TABLE` as a Terraform resource gets you
-# a plan that offers to drop a table because somebody deleted a file.
-#
-# So the layer owns the database, and the schema is applied here,
-# against the database_id the layer outputs. wrangler keeps a `d1_migrations`
-# table inside each database recording which files it has run, which is what
-# makes a re-run of this script a no-op rather than a second application.
+# Migrations are ordered, one-way changes, which Terraform's desired-state model
+# cannot express. The layer owns the database; the schema is applied here
+# against the database_id the layer outputs. wrangler records the files it has
+# run in a `d1_migrations` table in each database, so a re-run is a no-op.
 #
 # WHERE THE FILES LIVE
 # --------------------
 #   deployment/layers/d1/migrations/<database_key>/0001_initial_schema.sql
 #
-# <database_key> is the logical key from `d1_databases` in an account tree - the
-# same key a workers-layer binding uses - so nothing here needs a database name or a UUID, and
-# adding a migration is a file rather than an edit to this script.
-#
-# Migrations sit in the layer rather than in an account tree for the same reason
-# Worker source does: it is code, it is reviewed as code, and two accounts
-# running the same workload should be running the same schema. An account that
-# declares the key gets the migrations; one that does not is untouched.
+# <database_key> is the logical key from `d1_databases` in an account tree, the
+# same key a workers-layer binding uses. Migrations live in the layer, like
+# Worker source, so every account running the workload gets the same schema.
+# An account that does not declare the key is untouched.
 #
 # THE FILE NAMES ARE THE ORDER
 # ----------------------------
@@ -49,8 +37,7 @@
 # ----------------------------
 # Everything is validated before anything is applied, and each database is
 # applied separately so a failure on one does not leave a second half-migrated.
-# D1 has no snapshots to roll back to, which is why the destructive-statement
-# warning below is worth reading rather than skipping.
+# D1 has no snapshots to roll back to.
 #
 # Reads from the environment:
 #   CLOUDFLARE_API_TOKEN    token holding D1 edit on this account. Required.
@@ -69,8 +56,7 @@ LAYER_DIR="${1:?usage: d1-migrations.sh <layer_dir>}"
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-migrations}"
 DRY_RUN="${DRY_RUN:-0}"
 
-# Pinned so a wrangler major release cannot change flag behaviour under a
-# pipeline nobody is watching.
+# Pinned so a wrangler major release cannot change flag behaviour.
 WRANGLER="npx --yes wrangler@4"
 
 # Nothing here needs Cloudflare's usage telemetry, and a CI runner cannot answer
@@ -141,9 +127,7 @@ done
 # ---------------------------------------------------------------------------
 problems=0
 
-# A directory named for a database that no longer exists is migrations nobody is
-# running. Silent otherwise: the apply goes green having skipped the schema the
-# author thought they had shipped.
+# A directory with no matching database would otherwise be skipped silently.
 for dir in "$LAYER_DIR/$MIGRATIONS_DIR"/*/; do
   orphan="$(basename "$dir")"
   if [[ -z "${DECLARED_KEYS[$orphan]:-}" ]]; then
@@ -182,9 +166,7 @@ for i in "${!MIGRATE_KEYS[@]}"; do
     fi
     seen_sequence["$sequence"]="$name"
 
-    # An empty file is recorded as applied and changes nothing, so the number is
-    # burned and the migration it was meant to hold has to be written under a
-    # different one.
+    # An empty file is recorded as applied, burning its number.
     if [[ ! -s "$file" ]] || ! grep -qE '[^[:space:]]' "$file"; then
       echo "::error::$db_key: $name is empty - wrangler would record it as applied and apply nothing"
       problems=$((problems + 1))
@@ -208,10 +190,8 @@ if [[ ${#MIGRATE_KEYS[@]} -eq 0 ]]; then
   exit 0
 fi
 
-# Reported rather than refused: dropping a column is a legitimate migration, and
-# the decision belongs in the pull request that adds the file. D1 has no
-# snapshot to restore from, so it is worth saying out loud in the run that this
-# is what is about to happen.
+# Warned, not refused: removing data can be a legitimate migration, but D1
+# cannot be rolled back.
 for i in "${!MIGRATE_KEYS[@]}"; do
   db_key="${MIGRATE_KEYS[$i]}"
   destructive="$(grep -rniE '(DROP[[:space:]]+(TABLE|INDEX|VIEW|COLUMN)|TRUNCATE|DELETE[[:space:]]+FROM)' \
@@ -234,10 +214,8 @@ for i in "${!MIGRATE_KEYS[@]}"; do
   db_id="${MIGRATE_IDS[$i]}"
   db_name="${MIGRATE_NAMES[$i]}"
 
-  # wrangler will only run migrations for a database its configuration file
-  # declares, so the configuration is generated from what Terraform just
-  # applied rather than committed - a committed database_id would be a second
-  # copy of a value the state already owns, and the first one to go stale.
+  # wrangler only migrates a database its config file declares. Generated from
+  # Terraform output rather than committed, so database_id cannot go stale.
   config="$LAYER_DIR/.d1-migrations-$db_key.json"
   jq -n \
     --arg name "d1-migrations-$db_key" \
@@ -258,10 +236,8 @@ for i in "${!MIGRATE_KEYS[@]}"; do
 
   echo "::group::$db_key ($db_name)"
 
-  # Addressed by name rather than by ID because that is what wrangler matches
-  # against database_name in the configuration above; the ID is what makes sure
-  # the name resolves to the database this layer created rather than to another
-  # one that happens to share it.
+  # wrangler matches the name against database_name in the config above; the
+  # config's database_id pins it to the database this layer created.
   if [[ "$DRY_RUN" == "1" ]]; then
     $WRANGLER d1 migrations list "$db_name" --config "$config" --remote
   else

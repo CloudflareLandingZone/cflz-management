@@ -22,8 +22,6 @@ module "zones" {
 }
 
 # Zone tier and zone-level bot posture.
-#
-# Split from zone_base due to varying subscription plans.
 module "zone_rules" {
   source  = "CloudflareLandingZone/lz-zone-rules/cloudflare"
   version = "1.0.0"

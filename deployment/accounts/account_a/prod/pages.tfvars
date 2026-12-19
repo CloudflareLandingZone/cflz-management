@@ -58,7 +58,7 @@ pages_projects = {
   # An internal administration portal, deployed by Direct Upload from the
   # application's own pipeline. Every hostname it answers on - the custom
   # domain, the bare pages.dev hostname and every preview - must sit behind
-  # Access, which is what "all" asks for. The matching zerotrust.tfvars entry is
+  # Access, which is what "all" asks for. The matching ../zerotrust.tfvars entry is
   # `pages_admin_portal`, copied from this layer's pages_access_applications
   # output.
   admin_portal = {

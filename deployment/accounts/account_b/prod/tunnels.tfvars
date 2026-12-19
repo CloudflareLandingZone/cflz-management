@@ -8,7 +8,7 @@
 # See accounts/account_a/prod/tunnels.tfvars for the fuller worked example.
 #
 # A single office tunnel publishing the wiki, which the "Internal Wiki" Access
-# application in zerotrust.tfvars protects, plus a route to the office LAN.
+# application in ../zerotrust.tfvars protects, plus a route to the office LAN.
 
 cloudflare_tunnels = {
   office = {

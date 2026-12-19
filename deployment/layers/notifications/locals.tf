@@ -1,6 +1,5 @@
 # Applies the platform baseline, resolves zone keys and each webhook's URL, and
-# derives the preflight assertions, so that notifications.tf reads as a plain
-# module call.
+# derives the preflight assertions.
 
 locals {
   # Only zones a policy names are looked up, so an account whose policies are
@@ -67,10 +66,9 @@ locals {
     if alltrue([for zone_key in policy.zone_keys : contains(keys(var.zones), zone_key)])
   }
 
-  # Derived assertions, consumed by preflight.tf. Cross-item rules inside the
-  # module's own inputs - duplicate names, a webhook_key naming nothing, a
-  # policy with no destination - are the module's, so they hold for any
-  # consumer of it. What is left here is this platform's policy.
+  # Derived assertions, consumed by preflight.tf. Checks on the module's own
+  # inputs - duplicate names, a webhook_key naming nothing, a policy with no
+  # destination - live in the module.
 
   dangling_zone_keys = sort(flatten([
     for key, policy in var.notification_policies : [

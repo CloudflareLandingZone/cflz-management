@@ -1,10 +1,4 @@
 # CF1 Device Posture
-#
-# Its own layer rather than part of zerotrust, because two layers consume it:
-# Access policies in zerotrust and Gateway policies in gateway both take a
-# posture rule's ID.
-#
-# One module instance per account.
 module "device_posture" {
   source  = "CloudflareLandingZone/lz-device-posture/cloudflare"
   version = "1.0.0"

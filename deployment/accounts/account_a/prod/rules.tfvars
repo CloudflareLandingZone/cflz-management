@@ -9,7 +9,6 @@ rule_policies = {
     zone_key = "primary"
     cache_rules = [
       {
-        # Cache based on cookie test_primary
         name        = "Cache everything for anonymous visitors"
         description = "Cache everything for anonymous visitors, ignoring query strings"
         expression  = "not http.cookie contains \"test_primary\""
@@ -24,9 +23,8 @@ rule_policies = {
         }
       },
       {
-        # Signed, single-use URLs. Caching one serves another visitor a file they
-        # were never given a token for. Placed after the broad rule above because
-        # the last matching cache rule wins.
+        # Signed, single-use URLs. Must follow the broad rule above: the last
+        # matching cache rule wins.
         name       = "Bypass cache for tokenised downloads"
         expression = "http.request.uri.path contains \"/download\" and http.request.uri.query contains \"token=\""
         cache      = false
@@ -42,7 +40,6 @@ rule_policies = {
     # Applied after the security phases
     transform_rules = [
       {
-        # Strips a header a client can forge.
         name       = "Remove client-supplied Forwarded header"
         expression = "true"
         enabled    = false
@@ -52,12 +49,10 @@ rule_policies = {
       },
     ]
 
-    # Per-hostname SSL override, left commented out because it is an emergency
-    # tool rather than a standing setting. The zone runs strict, so a proxied
-    # hostname whose origin has no certificate valid for its name gets a 526.
-    # Uncomment this for the affected hostname only, rather than lowering the
-    # whole zone, and delete it again once the origin's certificate is valid.
-    # full still encrypts, but accepts any certificate.
+    # Emergency per-hostname SSL override for an origin returning 526 under the
+    # zone's strict mode. Uncomment for the affected hostname only and delete it
+    # once the origin's certificate is valid. full still encrypts, but accepts
+    # any certificate.
     #
     # A hostname on a zone with no policy here needs a policy of its own for
     # that zone, holding only config_rules.

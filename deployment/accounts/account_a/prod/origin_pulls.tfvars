@@ -54,10 +54,8 @@ origin_pulls = {
 #     certificate_key = "edge_client"
 #
 #     hostnames = [
-#       # The one hostname whose origin trusts nothing else. api.example.com's
-#       # origin is given only this certificate, so a request proxied through
-#       # another Cloudflare account - presenting Cloudflare's default
-#       # certificate, or this account's zone-wide one - is refused by it.
+#       # api.example.com's origin trusts only this certificate, so it refuses
+#       # requests presenting Cloudflare's default or the zone-wide certificate.
 #       {
 #         hostname        = "api"
 #         certificate_key = "api_origin"
@@ -75,7 +73,7 @@ origin_pulls = {
 #       # Terraform does not own it and will not rotate or delete it.
 #       {
 #         hostname       = "partner"
-#         certificate_id = "2458ce5a-0c35-4c7f-82c7-8e9487d3ff60"
+#         certificate_id = "22222222-2222-2222-2222-222222222222"
 #       },
 #     ]
 #   }

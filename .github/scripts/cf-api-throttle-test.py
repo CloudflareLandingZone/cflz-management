@@ -2,15 +2,9 @@
 
 # Tests for cf-api-throttle.py.
 #
-# The limiter sits in the credential path of every plan and apply: it sees the
-# Cloudflare bearer token, decides which failed requests are safe to repeat, and
-# is the only thing keeping a run inside the API budget. A silent regression in
-# it means either a fleet-wide 429 or - worse - a retried write. So it is tested
-# rather than trusted, for the same reason tf-matrix.sh is.
-#
 # No network and no credentials: the upstream is a fake that records what it was
-# handed and replays a scripted sequence of responses, which is what makes the
-# retry rules assertable at all. Run it from the repository root:
+# handed and replays a scripted sequence of responses. Run it from the
+# repository root:
 #
 #   python3 .github/scripts/cf-api-throttle-test.py
 
@@ -186,8 +180,7 @@ def test_forwarding():
 @case("a path that already carries /client/v4 is not prefixed twice")
 def test_prefix_idempotent():
     # Whether the provider's resolved path keeps the base URL's trailing segment
-    # depends on whether CLOUDFLARE_BASE_URL ends in a slash. Both spellings have
-    # to work, or the deployment breaks on a detail nobody remembers.
+    # depends on whether CLOUDFLARE_BASE_URL ends in a slash. Both must work.
     upstream = FakeUpstream([OK])
     with Proxy(upstream) as proxy:
         proxy.request("/client/v4/zones/abc/settings/ssl")
@@ -239,9 +232,8 @@ def test_429_retried_on_post():
 
 @case("a 5xx on a write is NOT retried, because the write may have landed")
 def test_5xx_not_retried_on_post():
-    # The important one. A 502 on a POST is ambiguous - Cloudflare may have
-    # created the resource and failed to tell us - so repeating it is how you get
-    # two zones. Terraform gets the error and the operator decides.
+    # A 502 on a POST is ambiguous: Cloudflare may have created the resource, so
+    # a repeat could create a second. Terraform gets the error instead.
     upstream = FakeUpstream([BAD_GATEWAY, OK])
     with Proxy(upstream) as proxy:
         status, _ = proxy.request("/zones", method="POST", data=b"{}")

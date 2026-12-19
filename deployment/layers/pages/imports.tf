@@ -1,9 +1,5 @@
-# Adopting Pages projects that already exist.
-#
-# WHY THIS FILE EXISTS
-# Projects are usually created in the dashboard long before anyone writes them
-# down. A project name is unique per account, so the first apply of this layer
-# against an existing one does not create a duplicate - it fails, after the
+# Adopts Pages projects, custom domains and CNAMEs that already exist. A project
+# name is unique per account, so applying over an existing one fails, after the
 # plan was approved. List what is there first:
 #
 #   curl -s -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
@@ -13,29 +9,22 @@
 # For each project that matches one in pages.tfvars, add its logical key to
 # pages_project_import_keys; for each of its custom domains that already exists,
 # add the hostname under that key in pages_domain_import_hostnames. Both go in
-# that account's pages.tfvars, never in this file: every account runs this same
-# code, so a project written here would be imported in every account. The
-# project import id is "<account_id>/<project_name>" and the domain one is
-# "<account_id>/<project_name>/<hostname>", both built from what pages.tfvars
-# declares. `import` blocks are resolved at plan time, so the saved plan the
-# pipeline applies already carries the import - no `terraform import` CLI run
-# and no local init. An entry is a no-op once the resource is in state, and can
-# be removed after the apply that adopts it.
+# the pages.tfvars that declares the project, never in this file: this code runs
+# in every folder that runs the layer. The pipeline's saved plan carries the
+# import; no `terraform import` run is needed. An entry is a no-op once the
+# resource is in state, and can be removed after the apply that adopts it.
 #
 # A project with secret env vars cannot be imported: the API never returns the
 # value, and the provider refuses. Remove the secrets in the dashboard, import,
-# then let this layer set them again from TF_VAR_PAGES_PROJECT_SECRETS - which
-# means a window with the secret absent. Schedule it.
+# then let this layer set them again from TF_VAR_PAGES_PROJECT_SECRETS. The
+# secret is absent until that apply.
 #
-# A CNAME that already exists for a custom domain with a zone_key must be
-# adopted too, or the apply tries to create a second record and the API
-# refuses it. Map the hostname to the record's EXISTING ID in
-# pages_dns_record_import_ids; the import id is "<zone_id>/<record_id>", with
-# the zone ID looked up from the domain's zone_key.
+# An existing CNAME for a custom domain with a zone_key must be adopted too, or
+# the API refuses the second record. Map the hostname to the record's existing
+# ID in pages_dns_record_import_ids.
 #
-# Read the first plan after this lands before approving it. It reconciles what is
-# at Cloudflare today against pages.tfvars, and a binding or env var somebody
-# added in the dashboard shows up there as a removal.
+# In the first plan after adopting, a binding or env var added in the dashboard
+# shows up as a removal.
 
 # The project's existing ID is its declared name, so only the key is listed: a
 # different name would import one project and then replace it.

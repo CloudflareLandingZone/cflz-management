@@ -10,10 +10,9 @@
 # It CAN read and delete every gateway's logs, and those logs are prompts and
 # responses. So can AI Gateway Read, which the shared plan token carries along
 # with every other Read group - Cloudflare has no narrower grant that reads a
-# gateway's settings without its logs. Anyone holding either token can read
-# whatever users typed into anything behind a logging gateway. Keep that in
-# mind when deciding what collect_logs is set to, and who can reach the
-# <account>-plan environment.
+# gateway's settings without its logs. Keep that in mind when deciding what
+# collect_logs is set to, and who can reach the plan
+# environment (<account>-plan, or <account>-<env>-plan in an environment folder).
 #
 # BYOK provider keys are a different permission (Secrets Store Write) and are
 # not managed by this layer at all - see ai_gateway.tf.

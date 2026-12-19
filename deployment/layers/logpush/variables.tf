@@ -1,12 +1,15 @@
 # Layer logpush - inputs.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars   - the zone inventory, for zone-scoped jobs
-#   accounts/<account>/logpush.tfvars - Logpush jobs
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   zones.tfvars   - the zone inventory, for zone-scoped jobs; empty at account
+#                    level unless that folder has one
+#   logpush.tfvars - Logpush jobs
 #
-# Never from a file - the pipeline supplies these from the <account>-plan
-# environment:
+# Never from a file - the pipeline supplies these from the folder's plan
+# environment (<account>-plan, or <account>-<env>-plan):
 #   TF_VAR_logpush_destination_secrets  - destinations that carry a credential
 #   TF_VAR_logpush_ownership_challenges - destination ownership tokens
 
@@ -180,17 +183,14 @@ variable "logpush_destination_secrets" {
 
     THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
     TF_VAR_logpush_destination_secrets, mapped in _terraform-run.yml from the
-    <account>-plan environment's TF_VAR_LOGPUSH_DESTINATION_SECRETS secret - the
-    plan environment, not the apply one, because apply runs a saved plan file
-    and never re-reads TF_VAR_:
+    TF_VAR_LOGPUSH_DESTINATION_SECRETS secret of the folder's plan environment
+    (<account>-plan or <account>-<env>-plan) - the plan environment, not the
+    apply one, because apply runs a saved plan file and never re-reads TF_VAR_:
 
       TF_VAR_logpush_destination_secrets={"audit_archive":"r2://..."}
 
-    A credential written into a .tfvars is committed the moment somebody runs
-    `git add .`, and .gitignore will not save you: accounts/*/*.tfvars is
-    explicitly un-ignored so account trees can be committed. The plan fails on a
-    credential-shaped destination_conf in logpush.tfvars, but that is a
-    backstop, not a control.
+    Never put a credential in a .tfvars: .gitignore un-ignores the account
+    trees, so it is committed. The plan's credential check is only a backstop.
 
     The value reaches Terraform state and the saved plan in plain text, because
     Terraform records what it sent. Both are credential material. Scope each
@@ -318,10 +318,9 @@ variable "default_logpush_timestamp_format" {
   type        = string
   default     = "rfc3339"
   description = <<-EOT
-    Timestamp format for a job that names none. rfc3339 rather than the API's
-    own default of unixnano: every SIEM parses it without a custom rule, and it
-    is what a job built in the dashboard uses, so a hand-built job and a
-    Terraform-built one land in the same index looking the same.
+    Timestamp format for a job that names none. The API's own default is
+    unixnano; rfc3339 matches a dashboard-built job and needs no custom SIEM
+    parsing rule.
   EOT
 
   validation {
@@ -337,8 +336,7 @@ variable "default_cve_2021_44228_redaction" {
     Whether a job that does not say rewrites every "$${" in its output to "x{".
     Request logs carry whatever a client sent, Log4Shell (CVE-2021-44228)
     lookup strings included, and a log pipeline built on a vulnerable Log4j
-    would evaluate them on ingest. The rewrite costs nothing a human reading the
-    log needs.
+    would evaluate them on ingest.
   EOT
 }
 
@@ -346,13 +344,32 @@ variable "required_logpush_account_datasets" {
   type        = list(string)
   default     = []
   description = <<-EOT
-    Account-scoped datasets every account must push, e.g. ["audit_logs"]. The
-    plan fails for an account with no enabled job for each one.
+    Account-scoped datasets the account folder must push, e.g. ["audit_logs"].
+    The plan fails when the account folder runs this layer without an enabled
+    job for each one. Environment folders are never checked: account datasets
+    belong to the account, and an environment usually pushes zone logs only.
 
-    Empty by default because Logpush is Enterprise-only and this layer runs for
-    every account. Set it in defaults.auto.tfvars for a fleet whose accounts are
-    all Enterprise and whose compliance regime needs an unbroken audit trail.
+    Checked only where the layer runs. An account with no logpush.tfvars in its
+    account folder (no Logpush, or not Enterprise) is not checked at all.
+
+    Empty by default. Set it in the account folder's logpush.tfvars for one
+    customer, or in defaults.auto.tfvars for every account that runs Logpush.
   EOT
+}
+
+variable "folder_scope" {
+  type        = string
+  default     = "platform"
+  description = <<-EOT
+    The folder this run reads its config from: "platform" for the account
+    folder, or the environment folder's name. Set by the pipeline
+    (.github/scripts/tf-varfiles.sh); never assign it in a tfvars file.
+  EOT
+
+  validation {
+    condition     = length(trimspace(var.folder_scope)) > 0
+    error_message = "folder_scope must not be empty."
+  }
 }
 
 # Guardrails
@@ -362,9 +379,8 @@ variable "allow_logpush_sampling" {
   description = <<-EOT
     Whether a job may set output_options.sample_rate below 1.
 
-    A sampled log is missing events at random: the request that matters in an
-    incident is as likely to be dropped as any other, and nothing in the log
-    says so. Sampling suits a traffic-analytics feed, not a SIEM or an audit
+    A sampled log is missing events at random, and nothing in the log says so.
+    Sampling suits a traffic-analytics feed, not a SIEM or an audit
     archive. Left false, the plan fails naming each job that samples.
   EOT
 }
@@ -376,11 +392,7 @@ variable "allow_insecure_logpush_destinations" {
     Whether a destination may be plain http://, or switch certificate
     verification off with insecure-skip-verify=true.
 
-    Logs carry client IPs, user identities, URLs and, where the fields are
-    selected, cookies and headers. Over plain HTTP they cross the internet
-    readable; with verification off, anything able to answer on the
-    destination's address receives them. Left false, the plan fails naming the
-    job. Checked against committed and secret destinations alike, and only the
-    job key is ever reported.
+    Left false, the plan fails naming the job. Checked against committed and
+    secret destinations alike, and only the job key is ever reported.
   EOT
 }

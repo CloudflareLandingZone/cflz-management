@@ -8,7 +8,7 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.keys_in_both_tunnel_maps) == 0
-      error_message = "These keys name both a GRE and an IPsec tunnel: ${join(", ", local.keys_in_both_tunnel_maps)}. A static route's tunnel_key, and an entry in wan_ipsec_tunnel_psks or wan_bgp_md5_keys, is resolved against both maps at once, so one of the two would silently win. Rename one."
+      error_message = "These keys name both a GRE and an IPsec tunnel: ${join(", ", local.keys_in_both_tunnel_maps)}. Keys must be unique across wan_gre_tunnels and wan_ipsec_tunnels. Rename one."
     }
 
     precondition {
@@ -18,7 +18,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.orphaned_ipsec_psks) == 0
-      error_message = "wan_ipsec_tunnel_psks names keys that are not IPsec tunnels in this account: ${join(", ", local.orphaned_ipsec_psks)}. Declared IPsec tunnels: ${join(", ", sort(keys(var.wan_ipsec_tunnels)))}. A PSK against the wrong key is a live credential sitting in an environment and doing nothing, while the tunnel it was meant for came up with a key Cloudflare generated. GRE tunnels take no PSK - GRE is not encrypted."
+      error_message = "wan_ipsec_tunnel_psks names keys that are not IPsec tunnels in this account: ${join(", ", local.orphaned_ipsec_psks)}. Declared IPsec tunnels: ${join(", ", sort(keys(var.wan_ipsec_tunnels)))}. Fix or remove the key; GRE tunnels take no PSK."
     }
 
     precondition {
@@ -28,27 +28,27 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.tunnels_without_health_checks) == 0
-      error_message = "These tunnels have health checks switched off: ${join("; ", local.tunnels_without_health_checks)}. Cloudflare withdraws an unhealthy tunnel from the Magic routing table, and that is the whole of the failover: with checks off the route stays and traffic keeps being sent into a tunnel that is down. Set allow_tunnels_without_health_checks = true in layers/wan/defaults.auto.tfvars on a pull request that says which device cannot answer a probe."
+      error_message = "These tunnels have health checks switched off: ${join("; ", local.tunnels_without_health_checks)}. Without them a down tunnel is never withdrawn from the Magic routing table, so there is no failover. Enable them, or set allow_tunnels_without_health_checks = true in layers/wan/defaults.auto.tfvars if the device cannot answer a probe."
     }
 
     precondition {
       condition     = length(local.default_routes) == 0
-      error_message = "These static routes carry the default route: ${join("; ", local.default_routes)}. Everything Cloudflare has no more specific route for would be sent towards the customer network, which matches every destination nobody thought about. List the prefixes the sites actually own, or set allow_default_static_route = true in layers/wan/defaults.auto.tfvars if on-premises internet egress is the design."
+      error_message = "These static routes carry the default route: ${join("; ", local.default_routes)}. All traffic without a more specific route would be sent to the customer network. List the prefixes the sites own, or set allow_default_static_route = true in layers/wan/defaults.auto.tfvars if on-premises internet egress is the design."
     }
 
     precondition {
       condition     = length(local.public_prefix_routes) == 0
-      error_message = "These static routes name a prefix outside private address space: ${join("; ", local.public_prefix_routes)}. Cloudflare WAN routes between your own sites, so its prefixes are RFC 1918, RFC 6598 or IPv6 unique-local. Advertising public space through Cloudflare is Magic Transit, which is a different product and out of scope for this layer. Set allow_public_static_route_prefixes = true in layers/wan/defaults.auto.tfvars if the address space really is the customer's own private use of it."
+      error_message = "These static routes name a prefix outside private address space (RFC 1918, RFC 6598, IPv6 unique-local): ${join("; ", local.public_prefix_routes)}. Advertising public space is Magic Transit, not this layer. Fix the prefix, or set allow_public_static_route_prefixes = true in layers/wan/defaults.auto.tfvars if the customer uses this range privately."
     }
 
     precondition {
       condition     = length(local.single_tunnel_prefixes) == 0
-      error_message = "These prefixes are reachable over exactly one tunnel: ${join(", ", local.single_tunnel_prefixes)}. One tunnel is a single point of failure with a health check attached - the check notices, and there is nowhere for the traffic to go. Add a second route down a second tunnel, or set allow_single_tunnel_prefixes = true in layers/wan/defaults.auto.tfvars for a lab or a first-tunnel bring-up."
+      error_message = "These prefixes are reachable over exactly one tunnel: ${join(", ", local.single_tunnel_prefixes)}. A single tunnel has no failover. Add a second route down a second tunnel, or set allow_single_tunnel_prefixes = true in layers/wan/defaults.auto.tfvars for a lab or a first-tunnel bring-up."
     }
 
     precondition {
       condition     = length(local.unmanaged_nexthop_routes) == 0
-      error_message = "These static routes name a next hop that belongs to no tunnel in this layer: ${join("; ", local.unmanaged_nexthop_routes)}. Addresses this layer's tunnels present to the customer device: ${join(", ", sort(local.managed_tunnel_addresses))}. The usual cause is an address one out - Cloudflare's own end of the /31 rather than yours - which Cloudflare accepts and then discards the traffic. Use tunnel_key and let the layer work it out, or set allow_static_routes_to_unmanaged_nexthops = true in layers/wan/defaults.auto.tfvars for a tunnel that genuinely lives elsewhere."
+      error_message = "These static routes name a next hop that belongs to no tunnel in this layer: ${join("; ", local.unmanaged_nexthop_routes)}. Addresses this layer's tunnels present to the customer device: ${join(", ", sort(local.managed_tunnel_addresses))}. The usual cause is Cloudflare's end of the /31 instead of the customer's; Cloudflare accepts it and drops the traffic. Use tunnel_key, or set allow_static_routes_to_unmanaged_nexthops = true in layers/wan/defaults.auto.tfvars for a tunnel managed elsewhere."
     }
   }
 }

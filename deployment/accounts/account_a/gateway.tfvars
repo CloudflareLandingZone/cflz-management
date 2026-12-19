@@ -202,11 +202,9 @@ gateway_policies = {
 
   # DNS Policies
 
-  # DNS filtering is not a control a determined client has to cooperate with.
-  # A browser or a piece of malware that speaks DNS-over-HTTPS to somebody else's
-  # resolver never asks Gateway, so every policy in this builder is skipped.
-  # This rule removes the resolvers by name; the network rules at 2040 and 2050
-  # remove the ones reached by address.
+  # A client using DNS-over-HTTPS to another resolver skips every DNS policy.
+  # This rule blocks the resolvers by name; the network rules at 2040 and 2050
+  # block the ones reached by address.
   block_public_dns_resolvers = {
     name        = "Block third-party DNS resolvers"
     type        = "dns"
@@ -236,7 +234,6 @@ gateway_policies = {
     }
   }
 
-  # Newly registered and newly seen domains
   block_newly_registered_domains = {
     name        = "Block newly registered domains"
     type        = "dns"
@@ -254,7 +251,6 @@ gateway_policies = {
     }
   }
 
-  # Peer to Peer File Sharing Block Policy
   block_peer_to_peer = {
     name        = "Block peer-to-peer file sharing"
     type        = "dns"
@@ -282,7 +278,7 @@ gateway_policies = {
 
     # Use `hosts` for one exact name rather than a domain and its subdomains.
     match = {
-      domains = ["a-really-bad-website.net"]
+      domains = ["bad-site.example"]
     }
 
     settings = {
@@ -326,8 +322,8 @@ gateway_policies = {
     }
   }
 
-  # Acceptable use rather than security, and off by default because it is the one
-  # rule here that people will notice. Working hours on weekdays only.
+  # Acceptable use rather than security, so off by default. Working hours on
+  # weekdays only.
   #
   # A DNS policy rather than HTTP because Cloudflare only honours a schedule on
   # dns and resolver policies.
@@ -415,9 +411,6 @@ gateway_policies = {
     }
   }
 
-  # Reverse shells leave over 22, ransomware moves over 445, and Telnet carries
-  # its credentials in clear text. None of the four has a legitimate destination
-  # on the public internet that is not a jump host somebody registered above.
   block_insecure_admin_ports = {
     name        = "Block outbound administrative ports"
     type        = "network"
@@ -435,7 +428,7 @@ gateway_policies = {
     }
   }
 
-  # DNS-over-TLS and DNS-over-QUIC both use 853, and neither has a use on an estate whose resolver is Cloudflare One.
+  # DNS-over-TLS and DNS-over-QUIC both use 853.
   block_encrypted_dns_transports = {
     name        = "Block DNS-over-TLS and DNS-over-QUIC"
     type        = "network"
@@ -453,12 +446,10 @@ gateway_policies = {
     }
   }
 
-  # The other half of the resolver problem: a client that dials 8.8.8.8 or
-  # 1.1.1.1 directly never resolves a hostname, so the DNS rule at 1000 never
-  # sees it. Port 443 is here because that is the DoH port; port 53 because
-  # plaintext DNS to a third party is the same bypass with less effort.
+  # A client that dials a resolver by IP never resolves a hostname, so the DNS
+  # rule at 1000 never sees it. 443 is DoH; 53 is plaintext DNS.
   #
-  # Confirm that on a pilot device before a wide rollout.
+  # Confirm on a pilot device before a wide rollout.
   block_third_party_resolver_addresses = {
     name        = "Block third-party resolvers by address"
     type        = "network"
@@ -551,9 +542,8 @@ gateway_policies = {
   # error, so enabling this creates a plain allow that sends no headers. Kept
   # as the intended shape until the module supports it.
   #
-  # Once it does: EDIT the tenant, then set enabled = true. Shipped off because a
-  # wrong tenant here is not a misconfiguration that goes unnoticed - it is every
-  # Microsoft sign-in on the estate refused.
+  # Once it does: EDIT the tenant, then set enabled = true. A wrong tenant here
+  # refuses every Microsoft sign-in on the estate.
   #
   # Microsoft reads these headers to decide which tenants a sign-in may use, so
   # Gateway adding them is what stops a corporate device signing into a personal
@@ -582,7 +572,7 @@ gateway_policies = {
 
     settings = {
       add_headers = {
-        "Restrict-Access-To-Tenants" = ["contoso.onmicrosoft.com"]
+        "Restrict-Access-To-Tenants" = ["example.com"]
         "Restrict-Access-Context"    = ["00000000-0000-0000-0000-000000000000"]
       }
     }
@@ -596,9 +586,8 @@ gateway_policies = {
   #
   # Google applies the restriction across its properties rather than only at the
   # sign-in page, which is why this matches the domain and every subdomain of it.
-  # That breadth is also why it is worth being deliberate: an allow on
-  # google.com means no HTTP policy below this one applies to Google at all,
-  # including the download and upload blocks at 3110 to 3130.
+  # An allow on google.com means no HTTP policy below this one applies to Google
+  # at all, including the download and upload blocks at 3110 to 3130.
   restrict_google_workspace_tenants = {
     name        = "Restrict Google Workspace to corporate domains"
     type        = "http"
@@ -613,16 +602,14 @@ gateway_policies = {
 
     settings = {
       add_headers = {
-        "X-GoogApps-Allowed-Domains" = ["contoso.com"]
+        "X-GoogApps-Allowed-Domains" = ["example.com"]
       }
     }
   }
 
-  # EDIT: the mirrors this estate actually installs software from. Sits above the
-  # download block so that a sanctioned source is still usable - and note that
-  # this exempts those domains from everything below it, not only from the
-  # download block. The baseline quarantine rule at HTTP precedence 60 still
-  # applies, so an executable from these domains is still detonated first.
+  # EDIT: the mirrors this estate installs software from. This exempts those
+  # domains from every HTTP policy below it, not only the download block. The
+  # baseline quarantine rule at HTTP precedence 60 still applies.
   allow_sanctioned_software_sources = {
     name        = "Allow downloads from sanctioned software sources"
     type        = "http"
@@ -635,10 +622,6 @@ gateway_policies = {
     }
   }
 
-  # Execution payloads from arbitrary web sources. The scripting formats matter
-  # as much as the installers here: a .ps1 or a .vbs is the first stage of most
-  # of what arrives by browser.
-  #
   # Cloudflare matches a fixed set of file types, so an extension it does not
   # recognise is rejected at apply rather than silently ignored.
   block_high_risk_downloads = {
@@ -657,9 +640,7 @@ gateway_policies = {
     }
   }
 
-  # Corporate material pasted or uploaded into a tool nobody has assessed. The
-  # block is on the upload rather than on the site, so reading and asking
-  # questions still works and putting a document into it does not.
+  # Blocks the upload rather than the site, so asking questions still works.
   #
   # If "Generative AI" does not resolve against this account's catalogue, the
   # plan prints the applications Cloudflare does publish - the alternative is to
@@ -699,10 +680,6 @@ gateway_policies = {
     }
   }
 
-  # The softer half of the newly-registered-domain problem. Isolation renders the
-  # page in Cloudflare's browser and streams the result, so a drive-by exploit
-  # runs somewhere that is not the endpoint and the user still gets to the site.
-  #
   # Needs Browser Isolation on the account's Zero Trust plan; without it the
   # policy applies and the traffic is not isolated.
   isolate_low_reputation_sites = {

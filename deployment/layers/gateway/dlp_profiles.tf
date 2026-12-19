@@ -1,9 +1,6 @@
-# Custom DLP profiles, one module instance per profile.
-#
-# Here for the same reason as the lists: the baseline DLP rule and any account
-# policy name a profile by key, and the profile and the rule blocking on it
-# land together. Cloudflare's predefined profiles are not created here - they
-# exist on every account - and are still named by UUID.
+# Custom DLP profiles, one module instance per profile. Policies name them by
+# key. Cloudflare's predefined profiles exist on every account, are not created
+# here, and are named by UUID.
 module "dlp_profile" {
   source  = "CloudflareLandingZone/lz-dlp-profile/cloudflare"
   version = "1.0.0"

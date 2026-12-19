@@ -7,7 +7,7 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.dangling_zone_keys) == 0
-      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", keys(var.zones))}. Both layers must be given the same accounts/<account>/zones.tfvars."
+      error_message = "zone_key does not match any entry in var.zones: ${join("; ", local.dangling_zone_keys)}. Valid keys: ${join(", ", keys(var.zones))}. Fix the key, or add the zone to zones.tfvars in the same folder as waf.tfvars."
     }
 
     precondition {
@@ -17,17 +17,17 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.waf_idle_managed_exceptions) == 0
-      error_message = "A baseline managed exception has nothing to skip: ${join("; ", local.waf_idle_managed_exceptions)}. An exception only skips managed rulesets its own policy executes, and this policy executes none of the ones it targets - or, for html_submission without owasp_core, waf_html_submission_skip_rule_ids is empty. Add the managed ruleset to the policy or drop the exception."
+      error_message = "A baseline managed exception has nothing to skip: ${join("; ", local.waf_idle_managed_exceptions)}. Its policy executes none of the managed rulesets it targets, or, for html_submission without owasp_core, waf_html_submission_skip_rule_ids is empty. Add the managed ruleset to the policy or drop the exception."
     }
 
     precondition {
       condition     = length(local.underpowered_managed_rules) == 0
-      error_message = "Managed rulesets are configured on a zone below managed_rules_min_tier (\"${var.managed_rules_min_tier}\"): ${join("; ", local.underpowered_managed_rules)}. The Cloudflare Managed Ruleset and the OWASP Core Ruleset both require Pro or above, and Cloudflare rejects the whole entry-point ruleset when the zone is not entitled to one it names - so the zone would end up with no managed rules rather than with the unentitled one missing. Either set the zone's real zone_tier in zones.tfvars, drop the managed rulesets for that policy, or lower managed_rules_min_tier if your account's entitlement genuinely differs."
+      error_message = "Managed rulesets are configured on a zone below managed_rules_min_tier (\"${var.managed_rules_min_tier}\"): ${join("; ", local.underpowered_managed_rules)}. Both managed rulesets require Pro or above, and Cloudflare rejects the whole entry-point ruleset if the zone is not entitled to one it names, leaving the zone with no managed rules. Set the zone's real zone_tier in zones.tfvars, drop the managed rulesets for that policy, or lower managed_rules_min_tier if the account's entitlement differs."
     }
 
     precondition {
       condition     = length(local.waf_unsatisfied_baseline_rules) == 0
-      error_message = "A baseline WAF rule was selected without the input it depends on: ${join("; ", local.waf_unsatisfied_baseline_rules)}"
+      error_message = "A baseline WAF rule was selected without the input it depends on: ${join("; ", local.waf_unsatisfied_baseline_rules)}."
     }
 
     precondition {
@@ -37,7 +37,7 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.waf_unconfirmed_bot_management) == 0
-      error_message = "A WAF rule reads a cf.bot_management.* field where the Bot Management add-on has not been confirmed: ${join("; ", local.waf_unconfirmed_bot_management)}. Those fields need Enterprise with Bot Management, which zone_tier cannot show, and Cloudflare rejects the whole ruleset at apply on a zone without it, taking every other rule with it. Once the add-on is confirmed, set bot_management_enabled = true on the policy (account_waf.bot_management_enabled for account-level rules), or drop the rule."
+      error_message = "A WAF rule reads a cf.bot_management.* field where the Bot Management add-on has not been confirmed: ${join("; ", local.waf_unconfirmed_bot_management)}. Without the add-on, Cloudflare rejects the whole ruleset at apply, taking every other rule with it. Once the add-on is confirmed, set bot_management_enabled = true on the policy (account_waf.bot_management_enabled for account-level rules), or drop the rule."
     }
 
     precondition {
@@ -52,12 +52,12 @@ resource "terraform_data" "preflight" {
 
     precondition {
       condition     = length(local.account_waf_non_enterprise_zones) == 0
-      error_message = "account_waf.zone_keys names zones that are not Enterprise: ${join("; ", local.account_waf_non_enterprise_zones)}. Cloudflare only runs account-level WAF rules on Enterprise zones, so these would be listed as covered while getting nothing. Cover them with a zone policy in waf_policies instead, or correct their zone_tier in zones.tfvars."
+      error_message = "account_waf.zone_keys names zones that are not Enterprise: ${join("; ", local.account_waf_non_enterprise_zones)}. Account-level WAF rules only run on Enterprise zones. Cover them with a zone policy in waf_policies instead, or correct their zone_tier in zones.tfvars."
     }
 
     precondition {
       condition     = length(local.underpowered_bot_traffic) == 0
-      error_message = "bot_traffic is configured on a zone below bot_traffic_min_tier (\"${var.bot_traffic_min_tier}\"): ${join("; ", local.underpowered_bot_traffic)}. Verified bot categories are a Bot Management field, and Cloudflare rejects the entire ruleset when the zone is not entitled to it - which would take the baseline and tenant rules down with the bot rules. Either set the zone's real zone_tier in zones.tfvars, drop bot_traffic for that policy, or lower bot_traffic_min_tier if your account's entitlement genuinely differs."
+      error_message = "bot_traffic is configured on a zone below bot_traffic_min_tier (\"${var.bot_traffic_min_tier}\"): ${join("; ", local.underpowered_bot_traffic)}. Verified bot categories are a Bot Management field, and Cloudflare rejects the entire ruleset, baseline and tenant rules included, on a zone not entitled to it. Set the zone's real zone_tier in zones.tfvars, drop bot_traffic for that policy, or lower bot_traffic_min_tier if the account's entitlement differs."
     }
   }
 }

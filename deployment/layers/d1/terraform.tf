@@ -13,11 +13,11 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer:
+  # One state per layer per folder: the account folder or one environment.
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/d1.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/d1.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:
@@ -31,10 +31,7 @@ terraform {
   # also serialises per state key. See ../zones/terraform.tf for the full
   # reasoning, including why required_version is 1.12.
   #
-  # This state holds database names and UUIDs, never rows: the data lives in D1
-  # and the schema arrives through migrations/, so neither passes through
-  # Terraform. Its own state file is the point of the layer - a workers apply
-  # can redeploy every script without a database being anywhere in its plan.
+  # This state holds database names and UUIDs, never rows or schema.
   #
   # Losing this state is recoverable. The next plan finds each declared
   # database by name and adopts it (imports.tf) rather than creating an empty

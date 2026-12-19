@@ -33,10 +33,9 @@ variables {
   }
 }
 
-# The two groups above set different rule attributes, which is the input that
-# rules out `include = any` on a typed map: Terraform cannot unify the
-# elements. It has to keep planning, and the keys have to arrive at the module
-# as names.
+# The two groups above set different rule attributes, which a typed map with
+# `include = any` cannot unify. Checks that this still plans and that keys
+# reach the module as names.
 run "keys_are_translated_to_names" {
   command = plan
 

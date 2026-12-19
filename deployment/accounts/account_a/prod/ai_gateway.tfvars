@@ -12,8 +12,8 @@
 # without a `moved` block deletes and recreates the gateway, and its logs with it.
 
 ai_gateways = {
-  # A customer-facing assistant: authenticated (the platform default), logging on,
-  # a short cache for repeated questions, and a gateway-wide ceiling on requests.
+  # A customer-facing assistant. Authentication and logging come from the
+  # platform defaults.
   support_assistant = {
     gateway_id = "support-assistant"
 
@@ -21,9 +21,8 @@ ai_gateways = {
     rate_limit = { limit = 600, interval = 60, technique = "sliding" }
     retries    = { max_attempts = 2, delay_ms = 500, backoff = "exponential" }
 
-    # Prompt injection blocked outright; the rest only flagged into the log while
-    # the false-positive rate is learned. Billed as Workers AI inference, and adds
-    # about half a second to each request.
+    # FLAG only records a match in the log. Guardrails are billed as Workers AI
+    # inference and add about half a second to each request.
     guardrails = {
       prompt   = { prompt_injection = "BLOCK", hate = "FLAG", violent_crimes = "FLAG" }
       response = { hate = "FLAG" }
@@ -77,8 +76,8 @@ ai_gateways = {
     }
   }
 
-  # An internal tool fed customer records: nothing is logged at Cloudflare, so
-  # there is no stored copy of the prompts to protect.
+  # An internal tool handling customer records: no prompts or responses are
+  # logged at Cloudflare.
   internal_tools = {
     gateway_id   = "internal-tools"
     collect_logs = false

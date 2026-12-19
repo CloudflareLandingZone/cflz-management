@@ -5,7 +5,7 @@
 #     -var-file=../../accounts/account_a/prod/zones.tfvars \
 #     -var-file=../../accounts/account_a/prod/load_balancing.tfvars
 #
-# lb_hostname must sit inside the referenced zone's domain; the layer fails the plan if it does not, rather than letting Cloudflare reject it after the monitor and pool already exist.
+# lb_hostname must sit inside the referenced zone's domain; the plan fails if it does not.
 #
 # health_check fields left unset fall back to default_health_check in layers/load_balancing/defaults.auto.tfvars.
 

@@ -10,7 +10,7 @@ resource "terraform_data" "preflight" {
   lifecycle {
     precondition {
       condition     = length(local.orphaned_dns_config_keys) == 0
-      error_message = "dns_config has entries with no matching zone in var.zones: ${join(", ", local.orphaned_dns_config_keys)}. Valid zone keys: ${join(", ", keys(var.zones))}. Left unchecked those records would apply to no zone at all and the plan would still go green."
+      error_message = "dns_config has entries with no matching zone in var.zones: ${join(", ", local.orphaned_dns_config_keys)}. Valid zone keys: ${join(", ", keys(var.zones))}. Fix the key, or add the zone to zones.tfvars."
     }
   }
 }

@@ -2,25 +2,19 @@
 #
 # Cloudflare WAN (formerly Magic WAN): the GRE and IPsec tunnels between a
 # customer network and Cloudflare's edge, and the static routes that decide what
-# goes down them. Holds its own state, so an apply here can never propose
-# destroying a zone.
-#
-# No zone is involved anywhere in this layer, so it looks nothing up and can be
-# planned offline.
+# goes down them.
 #
 # Config files:
 #   accounts/<account>/account.tfvars - the account ID, shared with every layer
 #   accounts/<account>/wan.tfvars     - the tunnels and routes, consumed only here
 #
-# And, from the apply environment rather than any file:
+# And, from the <account>-plan environment rather than any file:
 #   TF_VAR_wan_ipsec_tunnel_psks      - the pre-shared keys
 #   TF_VAR_wan_bgp_md5_keys           - BGP session keys, if any tunnel peers
 #
-# CLOUDFLARE WAN IS NOT ENABLED HERE. It is an Enterprise entitlement that
-# Cloudflare switches on when it is bought; there is no resource that could turn
-# it on, and an account without it fails every call in this layer on
-# authorisation rather than on quota. Magic Transit and Magic Firewall are
-# separate products and deliberately out of scope.
+# CLOUDFLARE WAN IS NOT ENABLED HERE. It is an Enterprise entitlement with no
+# Terraform resource; on an account without it every call in this layer fails on
+# authorisation. Magic Transit and Magic Firewall are out of scope.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -102,15 +96,14 @@ variable "wan_gre_tunnels" {
     error_message = "wan_gre_tunnels keys must be lowercase alphanumeric with underscores - they become Terraform resource addresses and state keys."
   }
 
-  # Checked here as well as in the module because this layer does arithmetic on
-  # the /31 to work out each tunnel's customer-side address, and a malformed one
-  # should name the operator's own input rather than a module variable.
+  # Also validated in the module; repeated because locals.tf derives the
+  # customer-side address from the /31.
   validation {
     condition = alltrue([
       for tunnel in var.wan_gre_tunnels :
       endswith(tunnel.interface_address, "/31") && can(cidrnetmask(tunnel.interface_address))
     ])
-    error_message = "Each wan_gre_tunnels[*].interface_address must be an IPv4 /31 from private space, e.g. \"10.252.0.0/31\". Cloudflare numbers a tunnel from a two-host subnet: the address written is its side, the other host is yours."
+    error_message = "Each wan_gre_tunnels[*].interface_address must be an IPv4 /31 from private space, e.g. \"10.252.0.0/31\"."
   }
 
   validation {
@@ -158,7 +151,7 @@ variable "wan_ipsec_tunnels" {
 
     THE PRE-SHARED KEY IS NOT DECLARED HERE. It comes from
     `var.wan_ipsec_tunnel_psks`, keyed the same way as this map, and that arrives
-    from the apply environment. Omit a key entirely and Cloudflare generates one
+    from the plan environment. Omit a key entirely and Cloudflare generates one
     that it never hands back, so the dashboard becomes the only copy.
   EOT
   type = map(object({
@@ -217,11 +210,10 @@ variable "wan_static_routes" {
 
     - `prefix`      - The network behind the tunnel, in CIDR notation.
     - `tunnel_key`  - A key from `wan_gre_tunnels` or `wan_ipsec_tunnels`. The
-                      layer resolves the next hop from that tunnel's interface
-                      address, which is the arithmetic worth not doing by hand:
-                      the address in `interface_address` is Cloudflare's own side
-                      of the /31, and a route pointing at it is a blackhole that
-                      reads as configured in the dashboard.
+                      layer resolves the next hop to the customer side of that
+                      tunnel's /31. `interface_address` is Cloudflare's side; a
+                      route pointing at it is a blackhole that reads as
+                      configured in the dashboard.
     - `nexthop`     - Instead of `tunnel_key`, for a tunnel managed outside this
                       layer. Give one or the other, never both.
     - `priority`    - (Optional) Lower wins. Falls back to
@@ -233,9 +225,8 @@ variable "wan_static_routes" {
       `colo_regions`- (Optional) Restrict the route to named Cloudflare colos or
                       regions. Leave both empty for a route the whole edge holds.
 
-    Give every prefix two routes down two different tunnels. That is what makes a
-    site survive one tunnel failing, and `var.allow_single_tunnel_prefixes` is
-    false so the plan says so if you do not.
+    Give every prefix two routes down two different tunnels; the plan fails
+    otherwise unless `var.allow_single_tunnel_prefixes` is true.
   EOT
   type = map(object({
     prefix       = string
@@ -275,23 +266,17 @@ variable "wan_ipsec_tunnel_psks" {
     IPsec pre-shared keys, keyed by the same key as var.wan_ipsec_tunnels.
 
     THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
-    TF_VAR_wan_ipsec_tunnel_psks, read from the apply environment's secrets:
+    TF_VAR_wan_ipsec_tunnel_psks, read from the plan environment's secrets:
 
       TF_VAR_wan_ipsec_tunnel_psks={"london_primary":"<the psk>"}
 
-    Three things follow, and none of them is optional reading.
+    Account tfvars are not gitignored, so a PSK written into one gets
+    committed. CI scans committed tfvars for credential-shaped strings only as a
+    backstop.
 
-    A PSK written into a .tfvars is committed the moment somebody runs
-    `git add .`, and .gitignore will not save you: accounts/*/*.tfvars is
-    explicitly un-ignored so account trees can be committed. CI greps committed
-    tfvars for credential-shaped strings, but that is a backstop, not a control.
-
-    The value reaches Terraform state in plain text however it is supplied,
-    because Cloudflare stores it and Terraform records what it sent. State is
-    therefore a credential store: it lives in R2 behind keys held in GitHub
-    Environments, it is never committed, and a saved plan file is exactly as
-    sensitive. Anyone holding both the PSK and the tunnel's endpoints can stand
-    up the customer end of that tunnel.
+    The value reaches Terraform state in plain text however it is supplied;
+    treat state and any saved plan file as credentials. The PSK plus the
+    tunnel's endpoints is enough to stand up the customer end of that tunnel.
 
     A PSK is the whole of the tunnel's authentication. Generate at least 32
     random characters per tunnel, never reuse one between tunnels or sites, and
@@ -311,14 +296,11 @@ variable "wan_bgp_md5_keys" {
     var.wan_ipsec_tunnels. Only meaningful on a tunnel that sets
     `bgp_customer_asn`.
 
-    Supplied the same way as the PSKs, as TF_VAR_wan_bgp_md5_keys, and for the
-    same reason - it is credential-shaped and does not belong in a committed
+    Supplied the same way as the PSKs, as TF_VAR_wan_bgp_md5_keys, never from a
     file.
 
-    Do not mistake it for a security control, though. Cloudflare's own
-    documentation is blunt about it: MD5 is not a valid security mechanism and
-    the key is not treated as a secret. It exists to stop two devices peering by
-    accident, not to stop an attacker.
+    Not a security control: Cloudflare does not treat the key as a secret. It
+    stops two devices peering by accident.
   EOT
 }
 
@@ -330,12 +312,10 @@ variable "default_tunnel_health_check_enabled" {
     Whether tunnels run Cloudflare's health checks, for any tunnel that says
     nothing.
 
-    This is what makes failover work. Cloudflare withdraws an unhealthy tunnel
-    from the Magic routing table, so traffic moves to the next route for the
-    prefix; with checks off nothing is ever withdrawn and a dead tunnel keeps
-    attracting traffic until somebody notices. Declared for every tunnel rather
-    than left to Cloudflare's default so that switching it off in the dashboard
-    shows up as drift.
+    Cloudflare withdraws an unhealthy tunnel from the Magic routing table, so
+    traffic moves to the next route for the prefix; with checks off a dead
+    tunnel keeps attracting traffic. Set explicitly on every tunnel so switching
+    it off in the dashboard shows up as drift.
   EOT
 }
 
@@ -347,8 +327,7 @@ variable "default_tunnel_health_check_rate" {
     mid, high.
 
     `mid` is Cloudflare's own default. `high` detects a failure sooner at the cost
-    of more probe traffic, which is worth it on a metered circuit only if the
-    failover is worth having.
+    of more probe traffic.
   EOT
 
   validation {
@@ -480,15 +459,12 @@ variable "allow_tunnels_without_health_checks" {
   description = <<-EOT
     Whether a tunnel may have its health checks switched off.
 
-    Health checks are what make Cloudflare withdraw a failed tunnel from the
-    Magic routing table. Without them the route stays in place, traffic keeps
-    being sent into a tunnel that is down, and the second tunnel you paid for
-    never takes over.
+    Without health checks Cloudflare never withdraws a failed tunnel, so traffic
+    keeps going into it and the second tunnel never takes over.
 
     Left false, a tunnel setting `health_check_enabled = false` fails the plan
-    naming it. There are real reasons to want it - a device that cannot answer
-    ICMP, a bring-up window - and each of them is worth stating on a pull
-    request.
+    naming it. Valid reasons to allow it: a device that cannot answer ICMP, or a
+    bring-up window.
   EOT
 }
 
@@ -499,10 +475,8 @@ variable "allow_default_static_route" {
     Whether a static route may carry the default route, 0.0.0.0/0 or ::/0.
 
     A default route in the Magic routing table sends everything Cloudflare has
-    not got a more specific route for towards your network. That is occasionally
-    the design - a site whose internet egress is deliberately on-premises - and is
-    otherwise the single most effective way to black-hole an estate, because it
-    matches every destination nobody thought about.
+    no more specific route for towards your network. Only intended where
+    internet egress is deliberately on-premises.
 
     Left false, the plan fails naming the route. List the prefixes you actually
     own instead.
@@ -516,10 +490,8 @@ variable "allow_public_static_route_prefixes" {
     Whether a static route's prefix may sit outside private address space.
 
     Cloudflare WAN routes traffic between your own sites, so its prefixes are
-    RFC 1918, RFC 6598 or IPv6 unique-local. A public prefix here means one of
-    three things: a typo, an attempt to attract address space the account does
-    not own, or Magic Transit - which advertises your public prefixes through
-    Cloudflare, is a different product, and is out of scope for this layer.
+    RFC 1918, RFC 6598 or IPv6 unique-local. Advertising public prefixes is
+    Magic Transit, which is out of scope for this layer.
 
     Left false, the plan fails naming the route. The default route has its own
     gate, `allow_default_static_route`, and is not reported twice.
@@ -532,10 +504,8 @@ variable "allow_single_tunnel_prefixes" {
   description = <<-EOT
     Whether a prefix may be reachable over exactly one tunnel.
 
-    One tunnel is a single point of failure with a health check attached: the
-    check notices the failure, and there is nowhere for the traffic to go.
-    Cloudflare's own guidance is at least two tunnels per site, on separate
-    circuits or at least separate devices, and four where the site matters.
+    Cloudflare's guidance is at least two tunnels per site, on separate
+    circuits or at least separate devices.
 
     Left false, the plan fails listing each prefix with only one route. Set it
     true for a lab, a pilot site, or a first-tunnel bring-up where the second is
@@ -553,8 +523,8 @@ variable "allow_static_routes_to_unmanaged_nexthops" {
     The usual cause is a hand-written next hop that is one address out - the
     Cloudflare side of the /31 instead of the customer side, or a neighbouring
     tunnel's. Cloudflare accepts any address, the dashboard shows the route as
-    configured, and the traffic is discarded silently. That is why `tunnel_key`
-    exists: it derives the address from the tunnel.
+    configured, and the traffic is discarded silently. `tunnel_key` avoids this
+    by deriving the address from the tunnel.
 
     Left false, the plan fails naming the route. Set it true where the tunnel
     genuinely lives elsewhere - a Cloudflare Network Interconnect, or a tunnel

@@ -20,4 +20,4 @@ default_zone_tier = "free"
 
 # BILLING. Leave false unless you intend Terraform to buy and sell Cloudflare plans.
 manage_zone_subscriptions      = false
-default_subscription_frequency = "monthly" # Can be changed to annual if required
+default_subscription_frequency = "monthly" # weekly | monthly | quarterly | yearly

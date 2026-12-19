@@ -1,18 +1,14 @@
 # Adopting the client configuration that already exists.
 #
 # THE DEFAULT PROFILE
-# Every Zero Trust account has one, created with the account and serving every
-# device that no custom profile matches. Applied without an import, Terraform
-# would "create" it - which at Cloudflare means overwriting the live profile
-# from this configuration alone. So whenever device_default_profile is set,
-# the block below adopts it first. The import id is the account ID; the block
-# is a no-op once the profile is in state, and is resolved at plan time, so the
-# saved plan the pipeline applies already carries it.
+# Every Zero Trust account has one. Without an import, the first apply would
+# overwrite the live profile from this configuration alone. The import id is
+# the account ID; the block is a no-op once the profile is in state.
 #
 # Read the first plan after adopting it line by line. An attribute
-# devices.tfvars leaves unset is not left alone: provider 5.23 sends its own
-# default (allowed_to_leave = true, captive_portal = 180 and so on), and the
-# plan shows each as a change from what the dashboard holds today.
+# devices.tfvars leaves unset gets the provider 5.23 default
+# (allowed_to_leave = true, captive_portal = 180 and so on), shown as a change
+# from what the dashboard holds today.
 import {
   for_each = var.device_default_profile == null ? {} : { default = var.cloudflare_account_id }
 
@@ -47,7 +43,7 @@ import {
   to = module.device_profiles.cloudflare_zero_trust_device_custom_profile.this[each.key]
   id = "${var.cloudflare_account_id}/${each.value}"
 }
-#
+
 # LOCAL DOMAIN FALLBACK
 # Not imported: a managed list is written whole on every apply, so there is
 # nothing in the existing one to preserve except what devices.tfvars declares

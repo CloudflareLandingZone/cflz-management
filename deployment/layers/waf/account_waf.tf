@@ -3,10 +3,12 @@
 # Gated by var.account_waf_enabled because account-level WAF is an entitlement
 # not every Enterprise account has, and Cloudflare only rejects it at apply.
 # Rule content comes from the same catalogue as the zone policies
-# (locals.waf.tf), so a baseline rule means the same thing at both levels.
+# (locals.waf.tf).
 #
 # The account entry points are singletons: this layer is the only one that may
-# declare them for http_request_firewall_custom and http_request_firewall_managed.
+# declare them for http_request_firewall_custom and http_request_firewall_managed,
+# and only one folder per account may enable it. A second folder would import
+# the same entry points (imports.tf) and replace their rules on every apply.
 module "account_waf" {
   source  = "CloudflareLandingZone/lz-account-waf/cloudflare"
   version = "1.0.0"

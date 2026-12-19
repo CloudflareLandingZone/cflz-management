@@ -3,14 +3,11 @@
 # A smaller deployment than account_a: the DNS threat baseline and one account
 # rule, with no TLS inspection and no DLP profiles yet.
 #
-# gateway_settings is left unmanaged, so TLS decryption is not something this
-# account asserts. block_security_threats_http is therefore not selected:
-# Gateway only applies an HTTP policy to HTTPS it has decrypted, so without
-# inspection that rule would see plaintext HTTP alone while the dashboard listed
-# it as active, and the layer refuses the plan for exactly that. Add it back in
-# the change that turns inspection on - gateway_inspection_certificate and
-# gateway_settings.tls_decrypt, as account_a does - once every device trusts
-# the CA.
+# gateway_settings is unmanaged, so block_security_threats_http is not selected:
+# without TLS inspection an HTTP policy sees plaintext HTTP alone, and the layer
+# refuses the plan. Add it in the change that turns inspection on
+# (gateway_inspection_certificate and gateway_settings.tls_decrypt, as account_a
+# does), once every device trusts the CA.
 
 gateway_baseline_policies = [
   "block_security_threats",
@@ -22,9 +19,7 @@ gateway_bypass_applications = []
 gateway_dlp_profile_ids       = []
 gateway_quarantine_file_types = []
 
-# The account's own address space, kept as a list so the policy below - and
-# any later one - reads one maintained set of ranges rather than each carrying
-# its own copy.
+# The account's own public address space, shared by any policy that needs it.
 gateway_lists = {
   corporate_ranges = {
     name        = "Corporate source ranges"
@@ -40,9 +35,8 @@ gateway_lists = {
 gateway_blocked_content_categories = []
 
 gateway_policies = {
-  # Only the ranges the account actually operates from may reach the internet
-  # through Gateway. `negate` inverts the whole compiled expression, which is
-  # what makes a default-deny with a carve-out one rule rather than two.
+  # Default-deny: `negate` inverts the whole compiled expression, so this blocks
+  # everything not from corporate_ranges.
   block_traffic_from_unknown_ranges = {
     name        = "Block traffic from unknown source ranges"
     type        = "network"

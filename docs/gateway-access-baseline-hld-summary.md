@@ -197,7 +197,7 @@ All entries are enabled, apply to every user and device (no identity, posture, s
 | `block_public_dns_resolvers` | Block third-party DNS resolvers | block | 1000 | domains: dns.google, cloudflare-dns.com, one.one.one.one, dns.quad9.net, doh.opendns.com, dns.nextdns.io, dns.adguard-dns.com, doh.cleanbrowsing.org, doh.dns.sb, dns.alidns.com |
 | `block_newly_registered_domains` | Block newly registered domains | block | 1010 | content: New Domains, Newly Seen Domains |
 | `block_peer_to_peer` | Block peer-to-peer file sharing | block | 1020 | content: Peer-to-Peer |
-| `block_known_bad_domains` | Block known bad domains | block | 1030 | domains: a-really-bad-website.net (placeholder) |
+| `block_known_bad_domains` | Block known bad domains | block | 1030 | domains: bad-site.example (placeholder) |
 | `block_threat_feed_domains` | Block threat feed domains | block | 1070 | domain list: threat_feed_domains |
 | `enforce_safesearch_on_guest_wifi` | Enforce SafeSearch on guest Wi-Fi | safesearch | 1080 | DNS location: guest_wifi |
 | `block_streaming_during_work_hours` | Block streaming during work hours | block | 1100 | domain: example.com. **Disabled.** Schedule Europe/London, Mon–Fri 09:00–12:30 and 13:30–17:30 |
@@ -386,7 +386,7 @@ Flag these in the HLD; do not treat them as design intent.
     - the SMTP relay address;
     - the bastion range 198.51.100.0/24, which means precedence 2030 blocks **all** outbound SSH, Telnet, SMB and RDP;
     - example.org for software sources and unmanaged storage;
-    - `a-really-bad-website.net`, example.com for streaming;
+    - `bad-site.example`, example.com for streaming;
     - the Microsoft and Google tenant values.
 4. **`GETTING_STARTED.md` does not exist.** It is referenced from `deployment/layers/zerotrust/organization_lookup.tf` and `deployment/accounts/account_a/zerotrust.tfvars` as the place to find team-name bootstrap steps.
 5. **Access sample gaps worth a design decision:** `allowed_email_domains` is empty and the dashboard is unlocked on both accounts; account_b has no deny policy and no MFA requirement; account_a's "Staff" group is unused; and no posture check is enforced anywhere (see Part C).

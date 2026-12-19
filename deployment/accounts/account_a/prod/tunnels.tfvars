@@ -5,17 +5,18 @@
 #     -var-file=../../accounts/account_a/prod/zones.tfvars \
 #     -var-file=../../accounts/account_a/prod/tunnels.tfvars
 #
-# THE CONNECTOR TOKEN IS NOT IN THIS FILE, IN STATE, OR IN ANY OUTPUT ON PURPOSE.
+# The connector token is not in this file, state or any output. Get it from the
+# dashboard when installing a connector.
 #
 # Public hostnames here are reachable from the internet unless an Access
-# application in zerotrust.tfvars covers them. 
-# Grafana example below is paired with the "Grafana" application in zerotrust.tfvars
+# application in the account folder's zerotrust.tfvars covers them.
+# Grafana example below is paired with the "Grafana" application in ../zerotrust.tfvars
 
 cloudflare_tunnels = {
   london_dc = {
     name = "lon-dc-01"
 
-    # In evaluation order: the first match wins, so the path-specific rule sits
+    # In evaluation order: the first match wins, so the path-specific rule comes first.
     ingress = [
       {
         hostname = "grafana.example.com"

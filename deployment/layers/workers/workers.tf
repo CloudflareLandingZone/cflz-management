@@ -8,23 +8,19 @@
 # D1 databases are the exception to "declared here": the d1 layer owns them, and
 # a d1_database_key is resolved by name in d1_lookup.tf.
 #
-# Ordering around queues is worth knowing about, because it is a loop that only
-# stays open by being written this way. A queue must exist before a Worker can be
-# given a binding that writes to it, and the Worker must exist before it can be
-# named as that queue's consumer - so the chain is queue, Worker, consumer.
-#
-# That is three module calls, not two. `module.queues[binding.queue_key]` has a
-# key only known at evaluation, so Terraform makes it depend on everything inside
-# module.queues, not just queue_name. A consumer attached inside module.queues
-# would therefore make every Worker wait on a consumer that is waiting on a
-# Worker - a cycle, reported at validate.
+# Queue ordering: a queue must exist before a Worker can be given a binding that
+# writes to it, and the Worker must exist before it can be named as that queue's
+# consumer - so the chain is queue, Worker, consumer, in three module calls.
+# `module.queues[binding.queue_key]` has a key only known at evaluation, so
+# Terraform makes it depend on everything inside module.queues, not just
+# queue_name. A consumer attached inside module.queues would make every Worker
+# wait on a consumer that is waiting on a Worker - a cycle, reported at validate.
 module "kv_namespaces" {
   source  = "CloudflareLandingZone/lz-workers-kv-namespace/cloudflare"
   version = "1.0.0"
 
   for_each = local.kv_namespaces
 
-  # KV namespaces are account-scoped. No zone is involved at all.
   account_id = var.cloudflare_account_id
 
   title = each.value.title
@@ -35,11 +31,8 @@ module "kv_namespaces" {
   max_managed_pairs = each.value.max_managed_pairs
 }
 
-# D1 databases moved to the d1 layer. This drops them from this state without
-# deleting them: the d1 layer, which applies first, has already adopted each
-# one by name. Without `destroy = false`, removing the module block would plan
-# the destroy of every database and every row in it. Delete this block once
-# every account has applied this layer since the move.
+# Drops D1 databases, owned by the d1 layer, from this state without destroying
+# them. Delete this block once every folder that runs this layer has applied it.
 removed {
   from = module.d1_databases
 

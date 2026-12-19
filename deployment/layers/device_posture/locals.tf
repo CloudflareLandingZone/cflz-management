@@ -1,7 +1,3 @@
-# Applies the platform baseline, resolves integration keys, merges in the
-# pipeline-supplied credentials and derives the preflight assertions, so that
-# device_posture.tf reads as a plain module call.
-
 locals {
   s2s_rule_types = [
     "intune", "crowdstrike_s2s", "kolide", "sentinelone_s2s",
@@ -25,8 +21,6 @@ locals {
 
   # Module inputs
 
-  # The credentials are merged in from the pipeline environment, never from a
-  # file. A field the integration's type does not use is simply null.
   integrations = [
     for key, integration in var.device_posture_integrations : {
       name     = integration.name

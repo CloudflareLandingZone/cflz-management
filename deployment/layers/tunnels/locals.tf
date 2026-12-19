@@ -1,6 +1,5 @@
 # Applies the platform baseline, resolves zone, tunnel and virtual network keys
-# to what the module works in, and derives the preflight assertions, so that
-# tunnels.tf reads as a plain module call.
+# to what the module works in, and derives the preflight assertions.
 
 locals {
   # Only zones a public hostname actually targets are looked up, so a deployment
@@ -14,7 +13,6 @@ locals {
     if contains(local.referenced_zone_keys, key)
   }
 
-  # Key -> Cloudflare name
   tunnel_names_by_key          = { for key, tunnel in var.cloudflare_tunnels : key => tunnel.name }
   mesh_node_names_by_key       = { for key, node in var.mesh_nodes : key => node.name }
   virtual_network_names_by_key = { for key, network in var.tunnel_virtual_networks : key => network.name }
@@ -60,6 +58,8 @@ locals {
     }
   }
 
+  # An account has one default virtual network. Set is_default_network in one
+  # folder only: two states each claiming it take the role back and forth.
   virtual_networks = [
     for key, network in var.tunnel_virtual_networks : {
       name               = network.name
@@ -94,8 +94,6 @@ locals {
     ]
   ])))
 
-  # Cloudflare would create the tunnel and its configuration, then refuse the
-  # record, leaving a hostname the tunnel answers for and nothing routes to.
   hostnames_outside_zone = sort(flatten([
     for key, tunnel in var.cloudflare_tunnels : [
       for index, rule in tunnel.ingress :
@@ -131,8 +129,8 @@ locals {
     if route.virtual_network_key == null ? false : !contains(keys(var.tunnel_virtual_networks), route.virtual_network_key)
   ])
 
-  # Governing defaults. Each of these is a configuration Cloudflare accepts
-  # happily, and that quietly publishes or reroutes more than anybody meant.
+  # Guardrails: configurations Cloudflare accepts that publish or reroute more
+  # than intended.
   no_tls_verify_rules = var.allow_no_tls_verify ? [] : sort(concat(
     [
       for key, tunnel in var.cloudflare_tunnels : "cloudflare_tunnels.${key}.origin_request"

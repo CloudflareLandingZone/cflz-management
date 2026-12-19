@@ -7,16 +7,13 @@
 #   $ CLOUDFLARE_API_TOKEN=... CLOUDFLARE_ACCOUNT_ID=... \
 #       .github/scripts/kv-bulk-load.sh deployment/layers/workers
 #
-# WHY THIS IS NOT TERRAFORM
-# -------------------------
-# A dataset - a redirect table, a catalogue - can run to tens of thousands of
-# keys. As `pairs` it would be one resource in state per key, one line in every
-# plan and one API call on every apply. Terraform owns the namespace, the Worker
-# and the binding; the rows are loaded here, against the namespace_id the layer
-# outputs. layers/workers/data/kv/README.md draws the same line.
+# Datasets (redirect tables, catalogues) can run to tens of thousands of keys,
+# too many for Terraform `pairs` (one state resource and API call per key).
+# Terraform owns the namespace, Worker and binding; rows are loaded here against
+# the namespace_id the layer outputs. See layers/workers/data/kv/README.md.
 #
-# WHY THE FILE NAME IS DERIVED
-# ----------------------------
+# DATASET FILES
+# -------------
 # A dataset file is the namespace title with its environment suffix removed:
 #
 #   namespace title       dataset file
@@ -24,18 +21,13 @@
 #   redirects-uk-prod  -> data/bulk/redirects-uk.json
 #   redirects-uk-dev   -> data/bulk/redirects-uk.json
 #
-# So prod and dev read the same committed data into separate namespaces, and
-# adding a dataset is a tfvars entry plus a file - no table in this script to
-# keep in step. A namespace with no matching file is skipped: it is either
-# configuration-shaped and owned by Terraform through `pairs_file`, or it is not
-# dataset-backed at all.
+# A namespace with no matching file is skipped (Terraform owns it through
+# `pairs_file`, or it is not dataset-backed).
 #
 # WHAT IT DOES TO THE NAMESPACE
 # -----------------------------
-# Upsert first, then delete the keys the file no longer contains. Deleting every
-# key and writing them back instead would leave a window where the namespace is
-# empty and every read misses. Writing first means a key that exists in both is
-# only ever updated in place.
+# Upserts first, then deletes the keys the file no longer contains, so the
+# namespace is never empty mid-load.
 
 set -euo pipefail
 
@@ -50,8 +42,7 @@ CHUNK_SIZE="${CHUNK_SIZE:-10000}"
 # these is the same dataset in a different environment.
 ENV_SUFFIXES='prod|dev|stage|test'
 
-# Pinned so a wrangler major release cannot change flag behaviour under a
-# pipeline nobody is watching.
+# Pinned so a wrangler major release cannot change flag behaviour.
 WRANGLER="npx --yes wrangler@4"
 
 [[ -d "$LAYER_DIR" ]] || { echo "no such layer directory: $LAYER_DIR" >&2; exit 1; }
@@ -103,17 +94,14 @@ fi
 # ---------------------------------------------------------------------------
 # Validate everything before writing anything.
 # ---------------------------------------------------------------------------
-# A bulk load bypasses the layer's plan-time duplicate check, which only applies
-# to a file passed through `pairs_file`. Each failure checked here is silent in
-# production: a duplicate key means the last row quietly wins, and a
-# self-referential redirect rule sends the browser back to the page it is
-# already on until it gives up.
+# Bulk files skip the layer's plan-time duplicate check (pairs_file only), and
+# each failure checked here is silent in production.
 problems=0
 declare -A seen_dataset=()
 
 for i in "${!LOAD_FILES[@]}"; do
   dataset="${LOAD_FILES[$i]}"
-  # Prod and dev share a file; validating it twice would just double the output.
+  # Prod and dev share a file.
   [[ -n "${seen_dataset[$dataset]:-}" ]] && continue
   seen_dataset["$dataset"]=1
 
@@ -171,15 +159,13 @@ for i in "${!LOAD_KEYS[@]}"; do
     offset=$((offset + CHUNK_SIZE))
   done
 
-  # Keys the dataset no longer lists. Without this a rule deleted from the file
-  # stays live in KV forever, and the file stops describing what the Worker does.
+  # Keys the dataset no longer lists; otherwise a rule removed from the file stays live.
   live="$WORK_DIR/live.json"
   stale="$WORK_DIR/stale.json"
   $WRANGLER kv key list --namespace-id "$ns_id" --remote >"$live"
 
-  # Guard rather than trust: if wrangler ever writes a banner to stdout, the jq
-  # below would see no keys, conclude nothing is stale and delete nothing. That
-  # failure is silent, which is worse than stopping here.
+  # Non-JSON output (e.g. a wrangler banner on stdout) would make the diff below
+  # silently find nothing stale.
   if ! jq -e 'type == "array"' "$live" >/dev/null 2>&1; then
     echo "::error::wrangler kv key list did not return a JSON array for $ns_key - skipping stale-key removal"
     exit 1

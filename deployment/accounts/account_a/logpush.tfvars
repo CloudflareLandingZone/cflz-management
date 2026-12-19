@@ -14,7 +14,6 @@
 #   {"audit_archive":"r2://...","gateway_http_siem":"splunk://..."}
 #
 logpush_jobs = {
-  # The account audit trail
   audit_archive = {
     name    = "account-a-audit-archive"
     dataset = "audit_logs"

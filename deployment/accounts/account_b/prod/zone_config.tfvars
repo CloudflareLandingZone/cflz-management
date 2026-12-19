@@ -22,7 +22,7 @@
 
 zone_config = {
   primary = {
-    # Example of tuning Security Level of how CF Evaluates Threat Scores / Challenges for inbound traffic.
+    # Security Level: how readily Cloudflare challenges visitors by threat score.
     zone_settings = {
       security_level = "high"
     }

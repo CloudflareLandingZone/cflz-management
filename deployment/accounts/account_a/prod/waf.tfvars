@@ -7,8 +7,9 @@
 #
 # Baseline rules are chosen by name from the catalogue in layers/waf/locals.waf.tf. Only genuinely bespoke logic needs a raw expression.
 
-# The corporate egress ranges. This overrides the empty default in layers/waf/defaults.auto.tfvars, and the baseline admin rules below depend on.
-# anything not listed here is treated as untrusted, although one could argue never trust by just IP :)
+# Corporate egress ranges, overriding the empty default in
+# layers/waf/defaults.auto.tfvars. The baseline admin rules below depend on
+# them: anything not listed here is treated as untrusted.
 waf_trusted_ip_ranges = [
   "203.0.113.0/24",
   "198.51.100.7",
@@ -27,6 +28,9 @@ waf_blocked_countries = ["BY", "CU", "IR", "KP", "RU", "SY"]
 # Enforces the platform baseline (layers/waf/defaults.auto.tfvars) on Enterprise
 # zones centrally. Re-issue the terraform-waf-apply token with ACCOUNT_WAF=1
 # before enabling. Left off here: this account's zones are not Enterprise.
+# The account entry points exist once per account, so enable it in one folder
+# only - here to list prod's zones in zone_keys, or the account folder's
+# waf.tfvars with zone_keys left empty. Never in test/ as well.
 # account_waf_enabled = true
 #
 # account_waf = {

@@ -5,8 +5,10 @@
 #     -var-file=../../accounts/account_a/prod/zones.tfvars \
 #     -var-file=../../accounts/account_a/prod/bulk_redirects.tfvars
 #
-# Bulk Redirects match URL redirects at Cloudflare before reaching a Worker or
-# origin - with no invocation, no KV read, and no per-request cost.
+# ONE FOLDER PER ACCOUNT. The layer owns the account's single
+# http_request_redirect ruleset, so no other folder of account_a may hold a
+# bulk_redirects.tfvars: two states would overwrite each other's rules. Lists
+# for another environment's hostnames go in this file too.
 
 # Lists
 # `manage_items` defaults to false: Terraform provisions the list container and
@@ -49,7 +51,6 @@ bulk_redirect_lists = {
 
 # Rules - evaluated in sequence
 # Cloudflare stops at the first matching redirect rule.
-# Every rule is scoped to its zone or specific hostnames for blast radius control.
 
 bulk_redirect_rules = [
   {

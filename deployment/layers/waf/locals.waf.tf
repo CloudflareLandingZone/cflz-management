@@ -1,13 +1,11 @@
 # Platform WAF baseline catalogue.
 #
-# The rules a deployment is likely to want on every zone, expressed once here and
-# opted into by name from `waf_policies[*].baseline_custom_rules`,
+# Opted into by name from `waf_policies[*].baseline_custom_rules`,
 # `baseline_rate_limits`, `baseline_managed_rulesets` and
 # `baseline_managed_exceptions`, and for the account-level rulesets from
 # `account_waf_baseline_custom_rules` and `account_waf_baseline_managed_rulesets`.
-# Nothing here is customer-specific: the
-# addresses, paths, hostnames and country codes come from variables, so the same
-# catalogue serves every tenant.
+# Nothing here is customer-specific: addresses, paths, hostnames and country
+# codes come from variables.
 #
 # Adding a rule here: give it a stable name (the name is the operator-facing API
 # and appears in the Cloudflare dashboard), and if it depends on a variable being
@@ -69,9 +67,9 @@ locals {
 
     challenge_undisclosed_bots = {
       # Bot score 1-29 is Cloudflare's "automated" and "likely automated"; 0
-      # means not scored, so it is excluded rather than treated as a bot. This
-      # replaced cf.threat_score, which Cloudflare now always sets to 0, so the
-      # old rule never matched. No field on lower plans scores unverified bots.
+      # means not scored, so it is excluded rather than treated as a bot.
+      # cf.threat_score is no substitute: Cloudflare always sets it to 0. No
+      # field on lower plans scores unverified bots.
       name        = "Baseline - challenge unverified automated traffic"
       expression  = "cf.bot_management.score ge 1 and cf.bot_management.score lt 30 and not cf.bot_management.verified_bot and not cf.bot_management.static_resource and not ip.src in ${local.waf_trusted_ip_set}"
       action      = "managed_challenge"
@@ -80,7 +78,8 @@ locals {
     }
 
     log_trusted_admin_access = {
-      # Observability rather than mitigation: records who reached an admin path from a trusted range. Pair with block_admin_from_untrusted.
+      # Records who reached an admin path from a trusted range. Pair with
+      # block_admin_from_untrusted.
       name        = "Baseline - log admin access from trusted networks"
       expression  = "(${local.waf_admin_path_clause}) and ip.src in ${local.waf_trusted_ip_set}"
       action      = "log"
@@ -296,7 +295,8 @@ locals {
     }
   }
 
-  # Guards: which baseline rules need which variable populated. Selecting a rule whose parameter list is empty is not a cosmetic problem. An empty trusted IP set turns block_admin_from_untrusted into "block all admin traffic", and an empty country set produces an expression Cloudflare rejects. Enforced by preconditions in waf.tf.
+  # Which baseline rules need which variable populated. Enforced by
+  # preconditions in preflight.tf.
   waf_baseline_requirements = {
     block_admin_from_untrusted = {
       satisfied = length(var.waf_trusted_ip_ranges) > 0

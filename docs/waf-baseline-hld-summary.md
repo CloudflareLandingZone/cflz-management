@@ -10,7 +10,7 @@ Summary of the WAF baseline as implemented, for use when filling in the AppSec /
   - Guards: `preflight.tf`
   - Platform defaults: `defaults.auto.tfvars`
 - Module: `CloudflareLandingZone/lz-waf/cloudflare` from the Terraform Registry, version pinned in `waf.tf`
-- Per-account config: `deployment/accounts/<account>/waf.tfvars`
+- Per-environment config: `deployment/accounts/<account>/<env>/waf.tfvars` (for example `account_a/prod/waf.tfvars`). Each environment folder has its own WAF state and apply approval. Zone policies belong in the environment that owns the zone; only the account-level WAF (`account_waf_enabled`) goes in the account folder, and in one folder per account.
 
 The account values in section 6 are sample/placeholder data (RFC 5737 IPs, example.com).
 
@@ -150,7 +150,7 @@ A skip in custom rules can only drop the whole managed phase. Granular exclusion
 
 ## 6. Sample account deployments
 
-**account_a, `primary` (example.com, Business)**
+**account_a `prod`, `primary` (example.com, Business)**
 
 - **Custom ruleset, in order:**
   1. Bot search (allow)
@@ -165,9 +165,16 @@ A skip in custom rules can only drop the whole managed phase. Granular exclusion
 - **Exception:** `html_submission` is present but commented out.
 - **Trusted IPs:** 203.0.113.0/24, 198.51.100.7.
 - **Countries:** BY, CU, IR, KP, RU, SY are set, but `geoblock_countries` is not selected, so no geoblock is in effect.
-- **Other zones:** `mail` and `test_domain` have no policy.
+- **Other zones:** `mail` has no policy.
 
-**account_b, `primary` (example.net, Free by default)**
+**account_a `test`, `primary` (yourorg-test.example, Business)**
+
+- **Custom rules:** `block_known_exploit_paths`, `block_disallowed_methods`.
+- **Rate limits:** `observe_only`.
+- **Not used:** managed rulesets, bot_traffic, tenant rules. No trusted IPs or blocked countries are set.
+- A rule is tried here before it goes into prod. The folder has its own state and apply approval, so a change here cannot touch prod.
+
+**account_b `prod`, `primary` (example.net, Free by default)**
 
 - **Custom rules:** `geoblock_countries` (CN, RU, IR, KP), `block_admin_from_untrusted`, `block_known_exploit_paths`. `challenge_undisclosed_bots` is not selected: it needs an Enterprise zone with Bot Management.
 - **Rate limits:** `observe_only`.
@@ -176,7 +183,7 @@ A skip in custom rules can only drop the whole managed phase. Granular exclusion
 
 ## 7. Related controls outside the WAF layer
 
-- **Zone TLS defaults:** SSL `strict`, minimum TLS 1.2, TLS 1.3 on without 0-RTT, Always Use HTTPS on. account_a `primary` overrides SSL to `full`.
+- **Zone TLS defaults:** SSL `strict`, minimum TLS 1.2, TLS 1.3 on without 0-RTT, Always Use HTTPS on. account_a prod `primary` overrides SSL to `full`.
 - **Security level:** `security_level = medium` by default.
 - **Bot management:** `default_bot_management = null`, so zone bot settings are left as they are unless set.
 - **IP list:** account_a's lists layer creates `yourorg_global_ip_blocklist` (kind ip, entries managed outside Terraform).

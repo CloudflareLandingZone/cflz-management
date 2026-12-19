@@ -86,13 +86,12 @@ jobs:
           set -euo pipefail
           failed=()
 
-          # Layers exercise the modules through the call graph. Validating each
-          # module standalone is each module repository's own CI job, not this
-          # one - they live in the terraform-cloudflare-lz-* repositories.
+          # Modules are validated through the layers that call them; standalone
+          # module validation is each terraform-cloudflare-lz-* repository's CI.
           #
-          # -backend=false is what the commented-out backend block in each
-          # terraform.tf exists to permit - no R2 bucket, no credentials. It does
-          # not skip module download, which is why modules-auth runs above.
+          # -backend=false (the reason each terraform.tf's backend block is
+          # commented out) needs no R2 bucket and no credentials. It still
+          # downloads modules, hence modules-auth above.
           for dir in deployment/layers/*/; do
             echo "::group::validate $dir"
             if ! (terraform -chdir="$dir" init -backend=false -input=false \
@@ -109,8 +108,7 @@ jobs:
           fi
 
   # ---------------------------------------------------------------------------
-  # An offline plan is the strongest check available without doing a live account check. see deployment/README.md.
-  # Which layers qualify is derived here rather than listed, so a new layer is classified correctly without editing this workflow.
+  # The strongest check available without a live account. See deployment/README.md.
 
   offline-plan:
     name: terraform plan (offline)
@@ -132,7 +130,7 @@ jobs:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
 
-      - name: Plan the affected offline-plannable pairs
+      - name: Plan the affected offline-plannable runs
         env:
           # On a pull request, diff against the merge base rather than main's tip
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event_name == 'push' && github.event.before || '') }}
@@ -180,11 +178,8 @@ jobs:
             offline_layers+=("$layer")
           done
 
-          # This is the assertion the old `planned -eq 0` check was really
-          # making, now that planning nothing is a legitimate outcome. If every
-          # layer has grown a Cloudflare data source, this job has silently
-          # stopped checking anything - and since no live plan runs pre-merge,
-          # nothing would be checking a config change before it merged.
+          # If every layer has grown a Cloudflare data source, this job checks
+          # nothing - and no live plan runs pre-merge either.
           if [[ ${#offline_layers[@]} -eq 0 ]]; then
             echo "::error::no layer is offline-plannable any more - every one reads the" \
                  "Cloudflare API at plan time, so this job proves nothing. See" \
@@ -194,20 +189,30 @@ jobs:
 
           # GITHUB_STEP_SUMMARY is redirected because tf-matrix.sh publishes its
           # own selection table, and this job wants its own summary rather than
-          # the plan pipeline's.
-          matrix="$(GITHUB_STEP_SUMMARY=/dev/null bash .github/scripts/tf-matrix.sh 2>/dev/null \
-            | sed -n 's/^matrix=//p')"
+          # the plan pipeline's. Its stderr is kept for a failure only: that is
+          # where it says which folder or layer it refused.
+          if ! GITHUB_OUTPUT= GITHUB_STEP_SUMMARY=/dev/null bash .github/scripts/tf-matrix.sh \
+               >matrix.out 2>matrix.err; then
+            cat matrix.err >&2
+            echo "::error::tf-matrix.sh refused the tree - see the log above"
+            exit 1
+          fi
+          matrix="$(sed -n 's/^matrix=//p' matrix.out)"
 
           planned=0
           declare -A INITED=()
           printf 'offline-plannable: %s\n' "${offline_layers[*]}"
 
-          while read -r account layer; do
+          while read -r account scope layer; do
             [[ -n "$layer" ]] || continue
             in_list "$layer" "${offline_layers[@]}" || continue
 
-            # Once per layer, not once per pair: init is the same work whatever
-            # account is planned against it.
+            scope_dir="deployment/accounts/$account"
+            [[ "$scope" == "platform" ]] || scope_dir="$scope_dir/$scope"
+            label="$account/$scope"
+
+            # Once per layer, not once per run: init is the same work whatever
+            # scope is planned against it.
             if [[ -z "${INITED[$layer]:-}" ]]; then
               # A real init: the backend block is committed commented out, so
               # this uses the local backend and needs no R2 access.
@@ -219,18 +224,20 @@ jobs:
             fi
 
             bash .github/scripts/tf-varfiles.sh \
-              "deployment/layers/$layer" "deployment/accounts/$account" >varfiles.txt
+              "deployment/layers/$layer" "$scope_dir" >varfiles.txt
             mapfile -t VARFILES <varfiles.txt
             if [[ ${#VARFILES[@]} -eq 0 ]]; then
-              echo "::error::no var files map deployment/accounts/$account to deployment/layers/$layer"
+              echo "::error::no var files map $scope_dir to deployment/layers/$layer"
               exit 1
             fi
 
-            # An account that sets one of the layer's opt-in import variables
-            # makes that import read at plan time, so this pair is live-only.
+            # A scope that sets one of the layer's opt-in import variables
+            # makes that import read at plan time, so this run is live-only.
             optin_set=""
             for var in ${OPTIN_VARS[$layer]:-}; do
               for vf in "${VARFILES[@]}"; do
+                # tf-varfiles.sh can also emit a literal -var=zones={}.
+                [[ "$vf" == -var-file=* ]] || continue
                 if grep -qE "^[[:space:]]*${var}[[:space:]]*=" "deployment/layers/$layer/${vf#-var-file=}"; then
                   optin_set="$var"
                   break 2
@@ -238,30 +245,28 @@ jobs:
               done
             done
             if [[ -n "$optin_set" ]]; then
-              printf 'skip %-16s %-24s %s\n' "$layer" "$account" "sets $optin_set (import reads the API)"
+              printf 'skip %-16s %-24s %s\n' "$layer" "$label" "sets $optin_set (import reads the API)"
               continue
             fi
 
-            # The output is captured rather than streamed. A plan over a few
-            # hundred zones is thousands of lines that nobody reads on a green
-            # run, and streaming them is a measurable part of this job's
-            # runtime. On failure the whole thing is printed, which is when it
-            # is worth reading.
+            # Output is captured and printed only on failure: a plan over a few
+            # hundred zones is thousands of lines, and streaming them measurably
+            # slows this job.
             # -refresh=false and -lock=false: there is no state and no backend.
             if terraform -chdir="deployment/layers/$layer" plan \
                  -input=false -lock=false -refresh=false -compact-warnings \
                  "${VARFILES[@]}" >plan.log 2>&1; then
-              printf 'ok   %-16s %-24s %s\n' "$layer" "$account" \
+              printf 'ok   %-16s %-24s %s\n' "$layer" "$label" \
                 "$(grep -E '^Plan:|^No changes' plan.log | tail -n1)"
             else
-              echo "::group::plan $layer / $account FAILED"
+              echo "::group::plan $layer / $label FAILED"
               cat plan.log
               echo "::endgroup::"
-              echo "::error::offline plan failed: $account / $layer"
+              echo "::error::offline plan failed: $label / $layer"
               exit 1
             fi
             planned=$((planned + 1))
-          done < <(jq -r '.[] | "\(.account) \(.layer)"' <<<"$matrix")
+          done < <(jq -r '.[] | "\(.account) \(.scope) \(.layer)"' <<<"$matrix")
 
           {
             echo "### Offline plans: $planned"
@@ -277,7 +282,7 @@ jobs:
 
       - name: Remove plan leftovers
         if: always()
-        run: rm -f varfiles.txt plan.log
+        run: rm -f varfiles.txt plan.log matrix.out matrix.err
 
 
   config-guard:
@@ -286,63 +291,230 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Every account var file is claimed by at least one layer
+      - name: Every var file is claimed by a layer that runs in its folder
         run: |
           set -euo pipefail
-          # An account tfvars that no layer declares the variables for is dead
-          # config: an operator edits it, nothing plans, and nothing says so.
-          declare -A CLAIMED=()
-          for layer_dir in deployment/layers/*/; do
-            for account_dir in deployment/accounts/*/; do
-              while read -r arg; do
-                CLAIMED["${arg#-var-file=}"]=1
-              done < <(bash .github/scripts/tf-varfiles.sh "${layer_dir%/}" "${account_dir%/}")
+          # A tfvars that no layer running in the same scope declares the
+          # variables for is dead config: an operator edits it, nothing plans,
+          # and nothing says so. A scope is an account folder or one of its
+          # environment folders, and a layer runs in it only where its
+          # <layer>.tfvars sits - so a misnamed file, or a zone_config.tfvars
+          # with no zones.tfvars beside it, is caught here too.
+          scope_dirs=()
+          for account_dir in deployment/accounts/*/; do
+            scope_dirs+=("${account_dir%/}")
+            for env_dir in "$account_dir"*/; do
+              [[ -d "$env_dir" ]] && scope_dirs+=("${env_dir%/}")
             done
           done
 
           orphans=()
-          for f in deployment/accounts/*/*.tfvars; do
-            case "$(basename "$f")" in *.local.tfvars) continue ;; esac
-            # A file that assigns nothing - a commented-out example kept as a
-            # template for the next operator - is claimed by nobody, because
-            # tf-varfiles.sh skips it for the same reason. It is documentation,
-            # not dead config, so it is not an orphan.
-            grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "$f" || continue
-            claimed=false
-            for key in "${!CLAIMED[@]}"; do
-              [[ "$(basename "$key")" == "$(basename "$f")" ]] && claimed=true
+          for scope_dir in "${scope_dirs[@]}"; do
+            declare -A CLAIMED=()
+            for layer_dir in deployment/layers/*/; do
+              layer="$(basename "$layer_dir")"
+              [[ -f "$scope_dir/$layer.tfvars" ]] || continue
+              while read -r arg; do
+                [[ "$arg" == -var-file=* ]] || continue
+                CLAIMED["$(basename "${arg#-var-file=}")"]=1
+              done < <(bash .github/scripts/tf-varfiles.sh "${layer_dir%/}" "$scope_dir")
             done
-            [[ "$claimed" == true ]] || orphans+=("$f")
+
+            for f in "$scope_dir"/*.tfvars; do
+              [[ -f "$f" ]] || continue
+              case "$(basename "$f")" in *.local.tfvars) continue ;; esac
+              # A file that assigns nothing (a commented-out example) is skipped
+              # by tf-varfiles.sh too, so it is not an orphan.
+              grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "$f" || continue
+              [[ -n "${CLAIMED[$(basename "$f")]:-}" ]] || orphans+=("$f")
+            done
+            unset CLAIMED
           done
 
+          # Only an account folder and the environment folders directly in it
+          # are scopes. A var file loose in accounts/ or in a folder nested
+          # inside an environment is read by no run at all.
+          mapfile -t misplaced < <(
+            find deployment/accounts -maxdepth 1 -type f -name '*.tfvars' ! -name '*.local.tfvars'
+            find deployment/accounts -mindepth 4 -type f -name '*.tfvars' ! -name '*.local.tfvars')
+          if [[ ${#misplaced[@]} -gt 0 ]]; then
+            printf '::error::%s is read by no run: var files go in an account folder or an environment folder directly inside it\n' "${misplaced[@]}"
+            exit 1
+          fi
+
           if [[ ${#orphans[@]} -gt 0 ]]; then
-            printf '::error::no layer declares the variables in %s\n' "${orphans[@]}"
-            echo "Either a layer should declare them, or the file should be deleted." >&2
+            printf '::error::no layer running in its folder declares the variables in %s\n' "${orphans[@]}"
+            echo "A layer runs in a folder only if <layer>.tfvars is there. Add that file," \
+                 "move this one next to it, or delete it." >&2
             exit 1
           fi
 
       - name: Each layer gets each variable from one var file
         run: |
           set -euo pipefail
-          # tf-varfiles.sh refuses a pair where two account files assign the
-          # same variable, or one file mixes two layers' variables. The plan
-          # pipeline only finds out for the pairs it runs; this checks every
-          # pair on every change. The step above reads the script through a
-          # process substitution, which hides its exit code, so it cannot.
+          # tf-varfiles.sh refuses a run where two files assign the same
+          # variable, one file mixes two layers' variables, or an environment
+          # folder carries an account.tfvars of its own. The plan pipeline only
+          # finds out for the runs it makes; this checks every layer against
+          # every account folder and environment folder on every change.
           # The layer's defaults.auto.tfvars is not compared: an account file
           # overriding a platform default is intended.
+          #
+          # It also holds every run to its own folder: a var file from anywhere
+          # but the scope folder itself, or the account.tfvars an environment
+          # inherits, would let dev read prod's config.
           fail=0
           for layer_dir in deployment/layers/*/; do
-            for account_dir in deployment/accounts/*/; do
-              if ! bash .github/scripts/tf-varfiles.sh "${layer_dir%/}" "${account_dir%/}" >/dev/null 2>varfiles.err; then
-                echo "::error::$(basename "$account_dir") / $(basename "$layer_dir"): $(head -n1 varfiles.err)"
+            for scope_dir in deployment/accounts/*/ deployment/accounts/*/*/; do
+              [[ -d "$scope_dir" ]] || continue
+              scope="${scope_dir%/}"
+              if ! bash .github/scripts/tf-varfiles.sh "${layer_dir%/}" "$scope" >varfiles.out 2>varfiles.err; then
+                echo "::error::${scope#deployment/accounts/} / $(basename "$layer_dir"): $(head -n1 varfiles.err)"
                 cat varfiles.err >&2
                 fail=1
+                continue
               fi
+              while read -r arg; do
+                [[ "$arg" == -var-file=* ]] || continue
+                f="$(realpath -m --relative-to=. "${layer_dir}${arg#-var-file=}")"
+                [[ "$(dirname "$f")" == "$scope" ]] && continue
+                [[ "$scope" == deployment/accounts/*/* && "$f" == "$(dirname "$scope")/account.tfvars" ]] && continue
+                echo "::error::${scope#deployment/accounts/} / $(basename "$layer_dir") is passed $f, from outside its own folder"
+                fail=1
+              done <varfiles.out
             done
           done
-          rm -f varfiles.err
+          rm -f varfiles.out varfiles.err
           exit $fail
+
+      - name: Account-wide singletons are set by one folder per account
+        run: |
+          set -euo pipefail
+          # Some things exist once per Cloudflare account, but the layer that
+          # manages them also manages per-environment things, so it is not
+          # platform-only and its file may sit in any folder. Two folders of one
+          # account claiming the same singleton make two states that overwrite
+          # each other without an error. The patterns are anchored at the
+          # assignment, so a commented-out example claims nothing.
+          # A layer that is a singleton as a whole says so in its scope.tf
+          # (deployment_scope = "single"), and every such layer is checked here.
+          files_in_account() { # <account dir/> <file name> [regex] -> those of its copies that match
+            local f
+            for f in "$1$2" "$1"*/"$2"; do
+              [[ -f "$f" ]] || continue
+              [[ -z "${3:-}" ]] || grep -qE "$3" "$f" || continue
+              echo "$f"
+            done
+          }
+          only_one() { # <account> <what> <files...>
+            local account="$1" what="$2"; shift 2
+            [[ $# -le 1 ]] && return 0
+            echo "::error::$account: $what is set in more than one folder: $*"
+            return 1
+          }
+          check_singletons() { # <accounts dir> <layers dir> - prints an error per clash, fails on any
+            local rc=0 account_dir account dups f layer_dir layer_scope layer
+            local -a hits single_layers=()
+            # A scope.tf with a value layer-scope.sh does not know fails here
+            # rather than being read as "runs anywhere".
+            for layer_dir in "$2"/*/; do
+              layer_scope="$(bash .github/scripts/layer-scope.sh "${layer_dir%/}")" || return 1
+              [[ "$layer_scope" == single ]] && single_layers+=("$(basename "$layer_dir")")
+            done
+            for account_dir in "$1"/*/; do
+              account="$(basename "$account_dir")"
+
+              # A whole layer that owns one object per account, such as
+              # bulk_redirects and the account's http_request_redirect ruleset.
+              for layer in "${single_layers[@]}"; do
+                mapfile -t hits < <(files_in_account "$account_dir" "$layer.tfvars")
+                only_one "$account" "$layer.tfvars" "${hits[@]}" || rc=1
+              done
+
+              # The account-level WAF ruleset deploys to every zone of the account.
+              mapfile -t hits < <(files_in_account "$account_dir" waf.tfvars \
+                '^[[:space:]]*account_waf_enabled[[:space:]]*=[[:space:]]*true')
+              only_one "$account" "account_waf_enabled = true" "${hits[@]}" || rc=1
+
+              # A WARP client has one default virtual network per account.
+              mapfile -t hits < <(files_in_account "$account_dir" tunnels.tfvars \
+                '^[[:space:]]*is_default_network[[:space:]]*=[[:space:]]*true')
+              only_one "$account" "is_default_network = true" "${hits[@]}" || rc=1
+
+              # A zone exists once per account. The zones layer refuses a
+              # duplicate within one state; across two it would be two states
+              # creating, then fighting over, the same zone.
+              mapfile -t hits < <(files_in_account "$account_dir" zones.tfvars)
+              if [[ ${#hits[@]} -gt 1 ]]; then
+                dups="$(for f in "${hits[@]}"; do
+                          sed -nE 's/^[[:space:]]*domain_name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$f" \
+                            | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort -u
+                        done | LC_ALL=C sort | uniq -d | tr '\n' ' ')"
+                if [[ -n "$dups" ]]; then
+                  echo "::error::$account: zone ${dups% } is in more than one zones.tfvars: ${hits[*]}"
+                  rc=1
+                fi
+              fi
+            done
+            return $rc
+          }
+
+          rc=0
+          check_singletons deployment/accounts deployment/layers || rc=1
+
+          # bulk_redirects is the layer the "single" scope exists for. Without
+          # its scope.tf nothing above would check it.
+          if [[ "$(bash .github/scripts/layer-scope.sh deployment/layers/bulk_redirects)" != single ]]; then
+            echo "::error::deployment/layers/bulk_redirects/scope.tf must set deployment_scope = \"single\""
+            rc=1
+          fi
+
+          # The guard is proven against a scratch tree, so a pattern that stops
+          # matching turns this red rather than quietly passing everything.
+          # Its one layer, one_per_account, declares the "single" scope.
+          fx="$(mktemp -d)"
+          trap 'rm -rf "$fx"' EXIT
+          mkdir -p "$fx/accounts" "$fx/layers/one_per_account"
+          printf 'locals {\n  deployment_scope = "single"\n}\n' >"$fx/layers/one_per_account/scope.tf"
+          probe() { # <expect: pass|fail> <description> <platform file> <content> <prod file> <content>
+            # An empty file name writes nothing to that folder.
+            rm -rf "${fx:?}/accounts/acct"
+            mkdir -p "$fx/accounts/acct/prod"
+            [[ -z "$3" ]] || printf '%s\n' "$4" >"$fx/accounts/acct/$3"
+            [[ -z "$5" ]] || printf '%s\n' "$6" >"$fx/accounts/acct/prod/$5"
+            if check_singletons "$fx/accounts" "$fx/layers" >/dev/null 2>&1; then got=pass; else got=fail; fi
+            if [[ "$got" == "$1" ]]; then
+              echo "ok: $2"
+            else
+              echo "::error::singleton guard self-test: expected $1, got $got - $2"
+              rc=1
+            fi
+          }
+          probe fail "account WAF enabled in two folders" \
+            waf.tfvars 'account_waf_enabled = true' waf.tfvars '  account_waf_enabled   =   true'
+          probe pass "account WAF enabled in one folder, commented out in another" \
+            waf.tfvars 'account_waf_enabled = true' waf.tfvars '# account_waf_enabled = true'
+          probe fail "two default virtual networks" \
+            tunnels.tfvars '    is_default_network = true' tunnels.tfvars '      is_default_network = true'
+          probe pass "one default virtual network" \
+            tunnels.tfvars '    is_default_network = true' tunnels.tfvars '    is_default_network = false'
+          probe fail "a single-folder layer in two folders" \
+            one_per_account.tfvars '' one_per_account.tfvars ''
+          probe pass "a single-folder layer in one environment folder" \
+            '' '' one_per_account.tfvars ''
+          probe pass "a single-folder layer in the platform folder" \
+            one_per_account.tfvars '' '' ''
+          probe fail "one zone in two folders" \
+            zones.tfvars '    domain_name = "example.com"' zones.tfvars '    domain_name = "EXAMPLE.com"'
+          probe pass "different zones in two folders" \
+            zones.tfvars '    domain_name = "example.com"' zones.tfvars '    domain_name = "example.org"'
+
+          # A scope value nobody knows must fail, not count as "runs anywhere".
+          printf 'locals {\n  deployment_scope = "envs"\n}\n' >"$fx/layers/one_per_account/scope.tf"
+          probe fail "a scope.tf with an unknown deployment_scope" \
+            one_per_account.tfvars '' '' ''
+
+          exit $rc
 
       - name: Backend blocks stay commented out
         run: |
@@ -374,6 +546,7 @@ jobs:
             deployment/layers/zones/terraform.tfvars
             deployment/layers/zones/local.auto.tfvars
             deployment/accounts/account_a/secrets.local.tfvars
+            deployment/accounts/account_a/prod/secrets.local.tfvars
             deployment/layers/zones/terraform.tfstate
             deployment/layers/zones/backend.generated.tf
             deployment/layers/zones/tfplan
@@ -388,6 +561,7 @@ jobs:
           must_be_committable=(
             deployment/layers/zones/defaults.auto.tfvars
             deployment/accounts/account_a/account.tfvars
+            deployment/accounts/account_a/prod/zones.tfvars
           )
           for p in "${must_be_committable[@]}"; do
             if git check-ignore -q "$p"; then
@@ -404,16 +578,18 @@ jobs:
 
           exit $fail
 
-      - name: Self-test the account/layer mapping
+      - name: Self-test the account/scope/layer mapping
         run: |
           set -euo pipefail
-          # The plan and apply pipelines decide what to run from this script. A
-          # silent regression here means a change gets merged and never planned,
-          # which is the worst failure mode available - so the derivation is
-          # tested rather than trusted.
+          # The plan and apply pipelines decide what to run from tf-matrix.sh; a
+          # regression there means a change is merged and never planned.
+          # Its outputs and job summary are kept out of this step: each call
+          # would otherwise append another selection table.
+          tf_matrix() { GITHUB_OUTPUT= GITHUB_STEP_SUMMARY= bash .github/scripts/tf-matrix.sh "$@"; }
+          in_list() { local n="$1"; shift; local i; for i in "$@"; do [[ "$i" == "$n" ]] && return 0; done; return 1; }
           assert_matrix() { # <description> <changed files> <expected matrix json>
             local desc="$1" files="$2" expected="$3" actual
-            actual="$(CHANGED_FILES="$files" bash .github/scripts/tf-matrix.sh 2>/dev/null \
+            actual="$(CHANGED_FILES="$files" tf_matrix 2>/dev/null \
               | sed -n 's/^matrix=//p')"
             if [[ "$actual" != "$expected" ]]; then
               echo "::error::$desc"
@@ -424,108 +600,331 @@ jobs:
             echo "ok: $desc"
           }
 
-          # Account names are derived, not hardcoded: these assertions test the
-          # derivation in tf-matrix.sh, not the tenant list, so onboarding or
-          # renaming an account must not turn this step red.
-          mapfile -t ACCOUNTS < <(find deployment/accounts -mindepth 1 -maxdepth 1 \
-            -type d -printf '%f\n' | LC_ALL=C sort)
-          acct="${ACCOUNTS[0]}"
-
-          # tf-matrix.sh emits pairs sorted by "account|layer", so sorting
-          # "account:layer" here reproduces that order whatever the account set is.
-          expect() { # <account:layer>... -> the matrix JSON those pairs make
-            printf '%s\n' "$@" | LC_ALL=C sort \
-              | jq -R -c 'split(":") | {account: .[0], layer: .[1]}' | jq -s -c '.'
+          # Nothing here names an account, an environment or a layer that the
+          # tree does not: these assertions test the derivation in
+          # tf-matrix.sh, not the tenant list, so onboarding an account or
+          # adding an environment must not turn this step red.
+          #
+          # A scope is an account folder ("platform") or an environment folder
+          # in it. Listed as "account:scope", in the order tf-matrix.sh visits.
+          SCOPES=()
+          for account_dir in deployment/accounts/*/; do
+            a="$(basename "$account_dir")"
+            SCOPES+=("$a:platform")
+            for env_dir in "$account_dir"*/; do
+              [[ -d "$env_dir" ]] && SCOPES+=("$a:$(basename "$env_dir")")
+            done
+          done
+          scope_dir() { # <account:scope>
+            local a="${1%%:*}" sc="${1#*:}"
+            if [[ "$sc" == "platform" ]]; then echo "deployment/accounts/$a"; else echo "deployment/accounts/$a/$sc"; fi
           }
-          expect_layer_everywhere() { # <layer> -> that layer paired with every account
-            local layer="$1" a pairs=()
-            for a in "${ACCOUNTS[@]}"; do pairs+=("$a:$layer"); done
-            expect "${pairs[@]}"
+          runs_in() { [[ -f "$(scope_dir "$1")/$2.tfvars" ]]; } # <account:scope> <layer>
+          assigns() { grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "$1"; }
+
+          # tf-matrix.sh emits runs sorted by "account|scope|layer". Sorted on
+          # the same separator here: ':' sorts before letters and '|' after, so
+          # "prod" and "prod_eu" would come out in a different order.
+          expect() { # <account:scope:layer>... -> the matrix JSON those runs make
+            [[ $# -gt 0 ]] || { echo '[]'; return; }
+            printf '%s\n' "$@" | tr ':' '|' | LC_ALL=C sort \
+              | jq -R -c 'split("|") | {account: .[0], scope: .[1], layer: .[2],
+                  target: (if .[1] == "platform" then .[0] else "\(.[0])-\(.[1])" end)}' \
+              | jq -s -c '.'
+          }
+          expect_layers() { # <account:scope> <layer>... -> those of the layers that run there
+            local sc="$1" l runs=(); shift
+            for l in "$@"; do runs_in "$sc" "$l" && runs+=("$sc:$l"); done
+            expect "${runs[@]}"
           }
 
           rc=0
 
           # Each of these files owns variables that exactly one layer declares, so
-          # each must select exactly its own layer, for its own account and no
-          # other. load_balancing is deliberately not in the list: its tfvars is
-          # currently a commented-out example, and a file that assigns nothing
-          # selects every layer for that account by design. d1 is not in it
-          # either: d1.tfvars is an inventory shared with workers, asserted
-          # below.
-          for layer in account_governance ai_gateway bulk_redirects certificates device_posture devices dns gateway lists logpush notifications origin_pulls pages r2 rules tunnels turnstile waf wan workers zerotrust; do
-            if [[ ! -f "deployment/accounts/$acct/$layer.tfvars" ]]; then
-              echo "::notice::$acct has no $layer.tfvars - assertion skipped"
-              continue
-            fi
-            assert_matrix "a $layer change plans only that layer, only that account" \
-              "deployment/accounts/$acct/$layer.tfvars" \
-              "$(expect "$acct:$layer")" || rc=1
+          # each must select exactly its own layer, in its own folder and no
+          # other. Asserted wherever the file exists and assigns something: a
+          # commented-out example selects every layer of its folder by design.
+          # d1 and zones are not in the list: their files are inventories shared
+          # with other layers, asserted below.
+          for layer in account_governance ai_gateway bulk_redirects certificates device_posture devices dns gateway lists load_balancing logpush notifications origin_pulls pages r2 rules tunnels turnstile waf wan workers zerotrust; do
+            tested=0
+            for sc in "${SCOPES[@]}"; do
+              f="$(scope_dir "$sc")/$layer.tfvars"
+              [[ -f "$f" ]] && assigns "$f" || continue
+              assert_matrix "a $layer change in ${sc/:/ \/ } plans only that layer, only there" \
+                "$f" "$(expect "$sc:$layer")" || rc=1
+              tested=1
+            done
+            [[ $tested -eq 1 ]] || echo "::notice::no folder has a $layer.tfvars that assigns anything - assertion skipped"
           done
 
           assert_matrix "a docs-only change plans nothing" \
             "deployment/README.md" \
             '[]' || rc=1
 
-          # `lists` is deliberately absent: it is account-scoped and declares no
-          # `zones` variable, so the inventory must not reach it. An entry
-          # appearing here would mean that layer had grown a zone dependency.
-          assert_matrix "the zone inventory reaches only the layers that declare it" \
-            "deployment/accounts/$acct/zones.tfvars" \
-            "$(expect "$acct:bulk_redirects" "$acct:certificates" "$acct:dns" "$acct:load_balancing" "$acct:logpush" \
-                      "$acct:notifications" "$acct:origin_pulls" "$acct:pages" "$acct:r2" "$acct:rules" "$acct:tunnels" \
-                      "$acct:waf" "$acct:workers" "$acct:zones")" || rc=1
+          # Every folder holding a zone inventory, and the first environment.
+          zone_scopes=(); env_scope=""
+          for sc in "${SCOPES[@]}"; do
+            runs_in "$sc" zones && zone_scopes+=("$sc")
+            [[ -z "$env_scope" && "${sc#*:}" != "platform" ]] && env_scope="$sc"
+          done
 
-          # zone_config.tfvars was dns.tfvars until DNS moved to its own layer.
-          # It owns var.zone_config - zone settings and TLS posture - and must
-          # reach the zones layer and nothing else. If it starts selecting `dns`
-          # too, the two layers have both declared the same variable and the
-          # one-file-one-layer invariant that makes tf-varfiles.sh derivable is
-          # gone.
-          if [[ -f "deployment/accounts/$acct/zone_config.tfvars" ]] &&
-             grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "deployment/accounts/$acct/zone_config.tfvars"; then
-            assert_matrix "zone configuration reaches only the zones layer" \
-              "deployment/accounts/$acct/zone_config.tfvars" \
-              "$(expect "$acct:zones")" || rc=1
-          else
-            echo "::notice::$acct/zone_config.tfvars is absent or assigns nothing - assertion skipped"
-          fi
+          [[ ${#zone_scopes[@]} -gt 0 ]] || echo "::notice::no folder has a zones.tfvars - inventory assertions skipped"
+          for zone_scope in "${zone_scopes[@]}"; do
+            zdir="$(scope_dir "$zone_scope")"
 
-          # d1.tfvars is the D1 inventory, the same shape as zones.tfvars: the d1
-          # layer creates the databases and workers resolves a binding's key
-          # against it by name. It must reach both - and only both. If it stops
-          # reaching workers, a d1-only variable has crept into it and every d1
-          # binding fails its plan; if it reaches a third layer, that layer has
-          # started declaring d1_databases.
-          if [[ -f "deployment/accounts/$acct/d1.tfvars" ]] &&
-             grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "deployment/accounts/$acct/d1.tfvars"; then
-            assert_matrix "the D1 inventory reaches the d1 and workers layers only" \
-              "deployment/accounts/$acct/d1.tfvars" \
-              "$(expect "$acct:d1" "$acct:workers")" || rc=1
-          else
-            echo "::notice::$acct/d1.tfvars is absent or assigns nothing - assertion skipped"
-          fi
+            # `lists` is deliberately absent: it is account-scoped and declares no
+            # `zones` variable, so the inventory must not reach it. An entry
+            # appearing here would mean that layer had grown a zone dependency.
+            # Only the layers that run in the same folder are reached: prod's
+            # zones never re-plan dev.
+            assert_matrix "the zone inventory in ${zone_scope/:/ \/ } reaches the layers that declare it, in its own folder only" \
+              "$zdir/zones.tfvars" \
+              "$(expect_layers "$zone_scope" bulk_redirects certificates dns load_balancing logpush \
+                   notifications origin_pulls pages r2 rules tunnels waf workers zones)" || rc=1
+
+            # zone_config.tfvars owns var.zone_config - zone settings and TLS
+            # posture - and must reach the zones layer and nothing else. If it
+            # starts selecting `dns` too, the two layers have both declared the
+            # same variable and the one-file-one-layer invariant that makes
+            # tf-varfiles.sh derivable is gone.
+            if [[ -f "$zdir/zone_config.tfvars" ]] && assigns "$zdir/zone_config.tfvars"; then
+              assert_matrix "zone configuration in ${zone_scope/:/ \/ } reaches only the zones layer" \
+                "$zdir/zone_config.tfvars" \
+                "$(expect "$zone_scope:zones")" || rc=1
+            else
+              echo "::notice::$zdir/zone_config.tfvars is absent or assigns nothing - assertion skipped"
+            fi
+
+            # d1.tfvars is the D1 inventory, the same shape as zones.tfvars: the d1
+            # layer creates the databases and workers resolves a binding's key
+            # against it by name. It must reach both - and only both. If it stops
+            # reaching workers, a d1-only variable has crept into it and every d1
+            # binding fails its plan; if it reaches a third layer, that layer has
+            # started declaring d1_databases.
+            if [[ -f "$zdir/d1.tfvars" ]] && assigns "$zdir/d1.tfvars"; then
+              assert_matrix "the D1 inventory in ${zone_scope/:/ \/ } reaches the d1 and workers layers only" \
+                "$zdir/d1.tfvars" \
+                "$(expect_layers "$zone_scope" d1 workers)" || rc=1
+            else
+              echo "::notice::$zdir/d1.tfvars is absent or assigns nothing - assertion skipped"
+            fi
+          done
 
           # tags.tfvars owns var.resource_tags, which every layer that tags its
           # resources declares, and only those. Each reads its own section, so the
-          # file must reach all of them - a layer missing here would silently stop
-          # being re-planned, and so re-tagged, when its tags change.
-          if [[ -f "deployment/accounts/$acct/tags.tfvars" ]] &&
-             grep -qE '^[a-zA-Z_][a-zA-Z0-9_]*[[:space:]]*=' "deployment/accounts/$acct/tags.tfvars"; then
-            assert_matrix "resource tags reach exactly the tagging layers" \
-              "deployment/accounts/$acct/tags.tfvars" \
-              "$(expect "$acct:d1" "$acct:r2" "$acct:workers" "$acct:zerotrust" "$acct:zones")" || rc=1
+          # file must reach all of them that run in its folder - a layer missing
+          # here would silently stop being re-planned, and so re-tagged, when its
+          # tags change. Checked in every folder, the platform one included.
+          for sc in "${SCOPES[@]}"; do
+            f="$(scope_dir "$sc")/tags.tfvars"
+            [[ -f "$f" ]] && assigns "$f" || continue
+            assert_matrix "resource tags in ${sc/:/ \/ } reach exactly the tagging layers of their own folder" \
+              "$f" \
+              "$(expect_layers "$sc" d1 r2 workers zerotrust zones)" || rc=1
+          done
+
+          # account.tfvars is the one file an environment inherits, so a change
+          # to it must re-plan the account folder and every environment in it.
+          acct="${SCOPES[0]%%:*}"
+          account_runs=()
+          for sc in "${SCOPES[@]}"; do
+            [[ "${sc%%:*}" == "$acct" ]] || continue
+            for layer_dir in deployment/layers/*/; do
+              runs_in "$sc" "$(basename "$layer_dir")" && account_runs+=("$sc:$(basename "$layer_dir")")
+            done
+          done
+          assert_matrix "account.tfvars re-plans every scope of its account" \
+            "deployment/accounts/$acct/account.tfvars" \
+            "$(expect "${account_runs[@]}")" || rc=1
+
+          # A platform-only layer's file in an environment folder would give an
+          # account-wide singleton a second state. tf-matrix.sh must refuse to
+          # select anything at all rather than plan it.
+          if [[ -z "$env_scope" ]]; then
+            echo "::notice::no environment folder exists - platform-only assertion skipped"
           else
-            echo "::notice::$acct/tags.tfvars is absent or assigns nothing - assertion skipped"
+            probe="$(scope_dir "$env_scope")/account_governance.tfvars"
+            : >"$probe"
+            if FORCE_ALL=true tf_matrix >/dev/null 2>&1; then
+              echo "::error::tf-matrix.sh accepted account_governance.tfvars in ${env_scope/:/ \/ }." \
+                   "The layer's scope.tf should make it platform-only."
+              rc=1
+            else
+              echo "ok: a platform-only layer cannot be given an environment folder"
+            fi
+            rm -f "$probe"
           fi
 
-          # Worker source and KV data live inside the layer, so a change to one is
-          # a layer change and re-plans every account - which is what should
-          # happen when the code every Worker runs is edited.
-          assert_matrix "editing Worker source re-plans the workers layer for every account" \
-            "deployment/layers/workers/scripts/redirects/redirect.js" \
-            "$(expect_layer_everywhere workers)" || rc=1
+          # A single-folder layer's file in a second folder of the same account
+          # would give its singleton a second state. tf-matrix.sh must refuse
+          # that too. The probe goes next to the first real file found.
+          probe=""
+          for layer_dir in deployment/layers/*/; do
+            [[ "$(bash .github/scripts/layer-scope.sh "${layer_dir%/}" 2>/dev/null)" == single ]] || continue
+            layer="$(basename "$layer_dir")"
+            for sc in "${SCOPES[@]}"; do
+              runs_in "$sc" "$layer" || continue
+              for other in "${SCOPES[@]}"; do
+                [[ "${other%%:*}" == "${sc%%:*}" && "$other" != "$sc" ]] || continue
+                probe="$(scope_dir "$other")/$layer.tfvars"
+                break 3
+              done
+            done
+          done
+          if [[ -z "$probe" ]]; then
+            echo "::notice::no single-folder layer runs in an account with a second folder - single-folder assertion skipped"
+          else
+            : >"$probe"
+            if FORCE_ALL=true tf_matrix >/dev/null 2>&1; then
+              echo "::error::tf-matrix.sh accepted a second $(basename "$probe") at $probe." \
+                   "The layer's scope.tf should limit it to one folder per account."
+              rc=1
+            else
+              echo "ok: a single-folder layer cannot be given a second folder"
+            fi
+            rm -f "$probe"
+          fi
 
-          order="$(FORCE_ALL=true bash .github/scripts/tf-matrix.sh 2>/dev/null | sed -n 's/^apply_order=//p')"
+          # The environment input. Each value selects every run in folders of
+          # that name and nothing else: environment=dev never plans prod.
+          scope_names=(platform)
+          for sc in "${SCOPES[@]}"; do
+            in_list "${sc#*:}" "${scope_names[@]}" || scope_names+=("${sc#*:}")
+          done
+          for name in "${scope_names[@]}"; do
+            runs=()
+            for sc in "${SCOPES[@]}"; do
+              [[ "${sc#*:}" == "$name" ]] || continue
+              for layer_dir in deployment/layers/*/; do
+                runs_in "$sc" "$(basename "$layer_dir")" && runs+=("$sc:$(basename "$layer_dir")")
+              done
+            done
+            actual="$(FORCE_ALL=true ONLY_SCOPE="$name" tf_matrix 2>/dev/null | sed -n 's/^matrix=//p')"
+            if [[ "$actual" == "$(expect "${runs[@]}")" ]]; then
+              echo "ok: environment=$name selects exactly the runs in folders named $name"
+            else
+              echo "::error::environment=$name selected: $actual"
+              rc=1
+            fi
+          done
+
+          # A value that is valid on its own but names an environment the chosen
+          # account lacks must fail, not select nothing and go green.
+          missing_pair=""
+          for account_dir in deployment/accounts/*/; do
+            for name in "${scope_names[@]}"; do
+              [[ "$name" == platform || -d "$account_dir$name" ]] || { missing_pair="$(basename "$account_dir") $name"; break 2; }
+            done
+          done
+          if [[ -z "$missing_pair" ]]; then
+            echo "::notice::every account has every environment - account/environment mismatch assertion skipped"
+          elif FORCE_ALL=true ONLY_ACCOUNT="${missing_pair% *}" ONLY_SCOPE="${missing_pair#* }" tf_matrix >/dev/null 2>&1; then
+            echo "::error::tf-matrix.sh accepted account=${missing_pair% *} environment=${missing_pair#* }, which does not exist"
+            rc=1
+          else
+            echo "ok: an account narrowed to an environment it lacks is refused"
+          fi
+
+          # A deleted var file cannot say which variables it owned, so every
+          # layer of its own folder re-plans - and nothing in another folder.
+          if [[ -n "$env_scope" ]]; then
+            runs=()
+            for layer_dir in deployment/layers/*/; do
+              runs_in "$env_scope" "$(basename "$layer_dir")" && runs+=("$env_scope:$(basename "$layer_dir")")
+            done
+            assert_matrix "a var file deleted from ${env_scope/:/ \/ } re-plans that folder only" \
+              "$(scope_dir "$env_scope")/ci_deleted_probe.tfvars" \
+              "$(expect "${runs[@]}")" || rc=1
+          fi
+
+          # Folder names become GitHub Environment names, so a bad one, or two
+          # folders that would make the same name, must stop the run.
+          refuses_dir() { # <description> <directory to create>
+            if [[ -e "$2" ]]; then echo "::notice::$2 exists - assertion skipped"; return 0; fi
+            mkdir -p "$2"
+            if FORCE_ALL=true tf_matrix >/dev/null 2>&1; then
+              echo "::error::tf-matrix.sh accepted $2 ($1)"
+              rc=1
+            else
+              echo "ok: refuses $1"
+            fi
+            rmdir "$2"
+          }
+          refuses_dir "an environment folder name with a hyphen" "deployment/accounts/$acct/ci-probe"
+          refuses_dir "an environment folder name in capitals" "deployment/accounts/$acct/CIPROBE"
+          refuses_dir "an environment folder named platform" "deployment/accounts/$acct/platform"
+          refuses_dir "an environment folder named all" "deployment/accounts/$acct/all"
+          if [[ -n "$env_scope" ]]; then
+            refuses_dir "an account folder whose name is another account's environment target" \
+              "deployment/accounts/${env_scope%%:*}-${env_scope#*:}"
+          fi
+
+          # tf-varfiles.sh: an environment folder takes the account's
+          # account.tfvars and must not carry its own.
+          if [[ -n "$env_scope" ]]; then
+            probe="$(scope_dir "$env_scope")/account.tfvars"
+            if [[ -e "$probe" ]]; then
+              echo "::error::$probe exists - an environment folder inherits account.tfvars"
+              rc=1
+            else
+              : >"$probe"
+              if bash .github/scripts/tf-varfiles.sh deployment/layers/zones "$(scope_dir "$env_scope")" >/dev/null 2>&1; then
+                echo "::error::tf-varfiles.sh accepted an account.tfvars in ${env_scope/:/ \/ }"
+                rc=1
+              else
+                echo "ok: an environment folder cannot carry an account.tfvars of its own"
+              fi
+              rm -f "$probe"
+            fi
+          fi
+
+          # A layer that requires var.zones, run where there is no zone
+          # inventory, gets an empty one; where there is one, it gets the file.
+          for sc in "${SCOPES[@]}"; do
+            for layer in logpush notifications waf dns; do
+              runs_in "$sc" "$layer" || continue
+              out="$(bash .github/scripts/tf-varfiles.sh "deployment/layers/$layer" "$(scope_dir "$sc")")"
+              if runs_in "$sc" zones; then
+                want="-var-file=../../accounts/${sc%%:*}/${sc#*:}/zones.tfvars"
+                [[ "${sc#*:}" == platform ]] && want="-var-file=../../accounts/${sc%%:*}/zones.tfvars"
+                bad="$(grep -Fx -- '-var=zones={}' <<<"$out" || true)"
+                grep -qFx -- "$want" <<<"$out" || bad="no $want"
+              else
+                bad=""
+                grep -qFx -- '-var=zones={}' <<<"$out" || bad="no -var=zones={}"
+              fi
+              if [[ -n "$bad" ]]; then
+                echo "::error::tf-varfiles.sh for $layer in ${sc/:/ \/ }: $bad"
+                rc=1
+              else
+                echo "ok: $layer in ${sc/:/ \/ } gets the zone inventory of its own folder, or an empty one"
+              fi
+            done
+          done
+
+          # logpush checks its required account datasets in the account folder
+          # only, so each run must be told which folder it is.
+          for sc in "${SCOPES[@]}"; do
+            runs_in "$sc" logpush || continue
+            out="$(bash .github/scripts/tf-varfiles.sh deployment/layers/logpush "$(scope_dir "$sc")")"
+            if grep -qFx -- "-var=folder_scope=${sc#*:}" <<<"$out"; then
+              echo "ok: logpush in ${sc/:/ \/ } gets folder_scope=${sc#*:}"
+            else
+              echo "::error::tf-varfiles.sh for logpush in ${sc/:/ \/ }: no -var=folder_scope=${sc#*:}"
+              rc=1
+            fi
+          done
+
+          # Worker source and KV data live inside the layer, so a change to one is
+          # a layer change and re-plans it everywhere it runs.
+          worker_runs=()
+          for sc in "${SCOPES[@]}"; do runs_in "$sc" workers && worker_runs+=("$sc:workers"); done
+          assert_matrix "editing Worker source re-plans the workers layer everywhere it runs" \
+            "deployment/layers/workers/scripts/redirects/redirect.js" \
+            "$(expect "${worker_runs[@]}")" || rc=1
+
+          order="$(FORCE_ALL=true tf_matrix 2>/dev/null | sed -n 's/^apply_order=//p')"
           tier1="$(jq -r '.[0] // [] | join(",")' <<<"$order")"
           tier2="$(jq -r '.[1] // [] | join(",")' <<<"$order")"
           tier3="$(jq -r '.[2] // [] | join(",")' <<<"$order")"
@@ -627,7 +1026,7 @@ jobs:
 
           # terraform-apply.yml declares a fixed number of sequential stages,
           # because a GitHub Actions job graph cannot grow one at runtime.
-          tiers="$(FORCE_ALL=true bash .github/scripts/tf-matrix.sh 2>/dev/null | sed -n 's/^tier_count=//p')"
+          tiers="$(FORCE_ALL=true tf_matrix 2>/dev/null | sed -n 's/^tier_count=//p')"
           if [[ "$tiers" -gt 3 ]]; then
             echo "::error::the dependency graph now has $tiers tiers, but" \
                  "terraform-apply.yml only defines stages for 3. Add a tier stage there."
@@ -635,14 +1034,14 @@ jobs:
           fi
 
           # tf-matrix.sh spots the zone-creating layer by its zone_base module
-          # source. That match broke silently once, when sources moved to the
-          # Registry, so it is proven here: declaring zones into tier 3 must be
-          # refused, because that tier waits for the zones it creates.
+          # source, a match that breaks silently if the source format changes.
+          # Declaring zones into tier 3 must be refused, because that tier waits
+          # for the zones it creates.
           if [[ -f deployment/layers/zones/tier.tf ]]; then
             echo "::notice::zones has its own tier.tf - zone guard assertion skipped"
           else
             printf 'locals {\n  apply_tier = 3\n}\n' >deployment/layers/zones/tier.tf
-            if FORCE_ALL=true bash .github/scripts/tf-matrix.sh >/dev/null 2>&1; then
+            if FORCE_ALL=true tf_matrix >/dev/null 2>&1; then
               echo "::error::tf-matrix.sh accepted the zones layer in tier 3. layer_creates_zones" \
                    "no longer recognises its zone_base module source."
               rc=1

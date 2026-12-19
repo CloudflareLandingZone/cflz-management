@@ -6,10 +6,7 @@
 #   Zone     Zone:Read          - only if a policy names a zone_key, so
 #                                 data.cloudflare_zone can resolve it to an ID
 #
-# Notifications:Edit cannot change anything a policy watches. It can do two
-# things worth knowing about: point any alert at a destination of its choosing,
-# which reads the account's incident traffic, and switch a policy off, which
-# silences it. Reading a webhook never returns its secret, but the plan token's
-# Notifications:Read does return its URL - which, for a chat service, is the
-# credential.
+# Notifications:Edit can redirect any alert to a destination of its choosing,
+# or switch a policy off. The plan token's Notifications:Read returns webhook
+# URLs, which for a chat service are the credential; secrets are never returned.
 provider "cloudflare" {}

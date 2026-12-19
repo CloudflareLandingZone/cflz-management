@@ -1,4 +1,3 @@
-# Account-scoped Cloudflare Lists, one module instance per list.
 module "account_list" {
   source  = "CloudflareLandingZone/lz-account-list/cloudflare"
   version = "1.0.0"

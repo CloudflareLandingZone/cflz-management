@@ -55,10 +55,8 @@ queues = {
   telemetry_dlq = {
     name = "account-a-telemetry-dlq"
 
-    # No consumer on purpose, and exempt from allow_queues_without_consumer
-    # because another queue dead letters into it: this is the holding pen for
-    # batches that failed three times, kept for the full fortnight so there is
-    # something to look at on Monday.
+    # No consumer: a dead letter queue is exempt from
+    # allow_queues_without_consumer. Retention is the 14-day maximum, in seconds.
     message_retention_period = 1209600
   }
 }
@@ -100,14 +98,11 @@ worker_scripts = {
     ]
   }
 
-  # Producer and consumer in one Worker: the fetch handler accepts an event and
-  # returns immediately, and the queue handler writes the batch to D1 minutes
-  # later if that is when capacity allows. Nothing a visitor waits on depends on
-  # the database being up.
+  # Producer and consumer in one Worker: fetch() enqueues events, queue() writes
+  # them to D1 in batches.
   #
-  # It has no route of its own here - it is invoked by the queue. Give it one the
-  # same way security_headers has, plus a proxied DNS record in dns.tfvars, where
-  # the ingest endpoint should be reachable from outside.
+  # No route: it is invoked by the queue. To expose the ingest endpoint, add a
+  # route as security_headers does, plus a proxied DNS record in dns.tfvars.
   telemetry_processor = {
     name        = "account-a-telemetry-processor"
     script_file = "queues/telemetry_processor.js"

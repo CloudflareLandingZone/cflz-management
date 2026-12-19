@@ -5,7 +5,7 @@
 #     -var-file=../../accounts/account_b/prod/zones.tfvars \
 #     -var-file=../../accounts/account_b/prod/dns.tfvars
 #
-# Keys must match zones.tfvars. A key with no matching zone fails the plan rather than silently deploying a zone with no records
+# Keys must match this folder's zones.tfvars. A key with no matching zone fails the plan.
 #
 # Zone settings (TLS posture, security level and the rest) are in zone_config.tfvars.
 #

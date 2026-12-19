@@ -12,11 +12,9 @@
 # allow_replicated_d1_in_jurisdiction would stop this file reaching the workers
 # layer. Override one of those in a file of its own.
 #
-# Terraform owns the database. Its schema comes from
-# layers/d1/migrations/<key>/ - so this database's tables are in
-# migrations/telemetry/ - applied after every d1 apply by
-# .github/scripts/d1-migrations.sh. A database that already exists under the
-# name given here is adopted rather than created again.
+# Schema comes from layers/d1/migrations/<key>/ (here migrations/telemetry/),
+# applied after every d1 apply by .github/scripts/d1-migrations.sh. A database
+# that already exists under `name` is adopted rather than created again.
 #
 # Keys are identity: renaming one destroys the database and every row in it.
 

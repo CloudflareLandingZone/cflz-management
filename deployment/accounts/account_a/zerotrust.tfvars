@@ -110,13 +110,12 @@ access_applications = {
   }
 
   # Copied from the pages layer's pages_access_applications output, under the
-  # same key. The pages layer cannot write Access itself - its token has no Zero
-  # Trust scope - so this entry is the only thing protecting the portal.
+  # same key. The pages layer's token has no Zero Trust scope, so this entry is
+  # the only thing protecting the portal.
   #
-  # The bare pages.dev hostname is listed on purpose. Covering only the custom
-  # domain leaves production reachable on account-a-admin.pages.dev without a
-  # login, and "*." does not match the bare hostname. If Cloudflare suffixed the
-  # subdomain because the name was taken, the output has the real one.
+  # The bare pages.dev hostname must be listed: "*." does not match it, and
+  # without it production is reachable on account-a-admin.pages.dev without a
+  # login. If Cloudflare suffixed the subdomain, the output has the real one.
   pages_admin_portal = {
     name   = "Pages - account-a-admin"
     domain = "admin.example.com"

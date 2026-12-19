@@ -1,17 +1,34 @@
 #!/usr/bin/env bash
 
-# tf-matrix.sh - work out which {account, layer} pairs a change actually affects.
+# tf-matrix.sh - work out which {account, scope, layer} runs a change actually affects.
+#
+# A scope is where a layer's config lives:
+#   platform   the account folder itself, deployment/accounts/<account>/
+#   <env>      an environment folder inside it, deployment/accounts/<account>/<env>/
+#
+# A layer runs in a scope only if that folder holds a <layer>.tfvars. Each run
+# has its own state, so prod, dev and test never share one. Every subfolder of
+# an account is an environment; there is no list of them to maintain.
+#
+# A layer that owns an account-wide singleton says so in its own scope.tf,
+# read through layer-scope.sh:
+#   "platform"  account folder only. Its tfvars in an environment folder fails the run.
+#   "single"    any one folder of an account. Its tfvars in two folders fails the run.
+# Either way, two states would otherwise fight over one object.
 #
 # Reads from the environment:
 #   BASE_SHA      commit to diff from. Empty => treat everything as affected.
 #   HEAD_SHA      commit to diff to (default HEAD).
-#   FORCE_ALL     "true" => every pair, ignore the diff.
+#   FORCE_ALL     "true" => every run, ignore the diff.
 #   ONLY_ACCOUNT  account name, or "all".
+#   ONLY_SCOPE    "platform", an environment folder name, or "all".
 #   ONLY_LAYER    layer name, or "all".
 #
 # Writes to $GITHUB_OUTPUT (and stdout):
-#   matrix       [{"account":"account_a","layer":"zones"}, ...]
-#   by_layer     {"zones":["account_a"],"waf":[],"load_balancing":[]}
+#   matrix       [{"account":"account_a","scope":"prod","layer":"zones","target":"account_a-prod"}, ...]
+#                `target` is what GitHub Environment, artifact and concurrency
+#                names are built from: <account> for the platform scope,
+#                <account>-<env> for an environment.
 #   apply_order  [["account_governance"],["zones"],["load_balancing","waf"]]
 #   tier_count   number of tiers in apply_order
 #   tier0        the subset of `matrix` whose layer is in tier 0
@@ -22,24 +39,22 @@
 #   tier2_any    "true" | "false"
 #   any          "true" | "false"
 #
-# `matrix` drives plan.yml (one job per pair, all in parallel).
+# `matrix` drives the plan workflows (one job per run, all in parallel).
 #
-# `by_layer` + `apply_order` drive apply.yml. Layer directories are NOT numbered,
-# so order is never taken from their names
+# The tier outputs drive terraform-apply.yml. Layer directories are NOT
+# numbered, so order is never taken from their names.
 #
 # The one ordering that is NOT derivable from the source - account-level
 # permissions and resource-group scoping going out ahead of everything that is
 # evaluated against them - is declared by the layer itself, as an `apply_tier`
-# local in its own tier.tf. Keeping it there rather than in a list here means a
-# renamed or retired layer cannot leave a stale entry behind in this script.
+# local in its own tier.tf.
 #
 # apply_order is a list of tiers. Walk tiers in order; everything inside one tier
 # is independent and may run concurrently.
 #
-# The account and layer lists are discovered from the directory tree, and every
-# mapping below is derived from the Terraform source, so adding an account, a
-# layer or a module needs no edit here. See tf-varfiles.sh for the same argument
-# applied to var files.
+# Accounts, environments and layers are discovered from the directory tree, and
+# every mapping below is derived from the Terraform source, so adding any of
+# them needs no edit here.
 
 set -euo pipefail
 
@@ -57,7 +72,10 @@ BASE_SHA="${BASE_SHA:-}"
 HEAD_SHA="${HEAD_SHA:-HEAD}"
 FORCE_ALL="${FORCE_ALL:-false}"
 ONLY_ACCOUNT="${ONLY_ACCOUNT:-all}"
+ONLY_SCOPE="${ONLY_SCOPE:-all}"
 ONLY_LAYER="${ONLY_LAYER:-all}"
+
+PLATFORM_SCOPE="platform"
 
 list_subdirs() { find "$1" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | LC_ALL=C sort; }
 
@@ -67,13 +85,58 @@ mapfile -t ALL_ACCOUNTS < <(list_subdirs "$ACCOUNTS_DIR")
 [[ ${#ALL_LAYERS[@]}   -gt 0 ]] || { echo "no layers found under $LAYERS_DIR" >&2; exit 1; }
 [[ ${#ALL_ACCOUNTS[@]} -gt 0 ]] || { echo "no accounts found under $ACCOUNTS_DIR" >&2; exit 1; }
 
+# Scopes. Every subfolder of an account is an environment. Its name ends up in
+# GitHub Environment names, artifact names and the state key, so it is held to
+# lowercase letters, digits and underscores.
+scope_dir() { # <account> <scope>
+  if [[ "$2" == "$PLATFORM_SCOPE" ]]; then echo "$ACCOUNTS_DIR/$1"; else echo "$ACCOUNTS_DIR/$1/$2"; fi
+}
+account_scopes() { echo "$PLATFORM_SCOPE"; list_subdirs "$ACCOUNTS_DIR/$1"; }
+# The name GitHub Environments, artifacts and concurrency groups are built from.
+scope_target() { # <account> <scope>
+  if [[ "$2" == "$PLATFORM_SCOPE" ]]; then echo "$1"; else echo "$1-$2"; fi
+}
 
-# Apply the operator's explicit narrowing (workflow_dispatch inputs).
 in_list() { local n="$1"; shift; local i; for i in "$@"; do [[ "$i" == "$n" ]] && return 0; done; return 1; }
 
-# Validated in the parent shell on purpose. Doing it inside the process
-# substitution below would only exit the subshell, so a typo'd input would
-# silently select nothing and the run would go green having done nothing.
+declare -A SEEN_SCOPE=()
+# target => "<account> / <scope>" that claimed it. Account `yourorg-prod` and
+# environment `prod` of account `yourorg` would both be `yourorg-prod`, sharing one
+# GitHub Environment (and its token and reviewers), artifact names and lock.
+declare -A TARGET_OWNER=()
+claim_target() { # <account> <scope>
+  local target; target="$(scope_target "$1" "$2")"
+  if [[ -n "${TARGET_OWNER[$target]:-}" ]]; then
+    echo "ERROR: $1 / $2 and ${TARGET_OWNER[$target]} both make the name '$target'." >&2
+    echo "       They would share GitHub Environments, tokens and approvals. Rename one folder." >&2
+    exit 1
+  fi
+  TARGET_OWNER["$target"]="$1 / $2"
+}
+for account in "${ALL_ACCOUNTS[@]}"; do claim_target "$account" "$PLATFORM_SCOPE"; done
+for account in "${ALL_ACCOUNTS[@]}"; do
+  while read -r env; do
+    [[ -n "$env" ]] || continue
+    # The same rule _terraform-run.yml holds its scope input to.
+    if [[ ! "$env" =~ ^[a-z0-9][a-z0-9_]*$ || "$env" == "$PLATFORM_SCOPE" || "$env" == "all" ]]; then
+      echo "ERROR: $ACCOUNTS_DIR/$account/$env is not a valid environment folder name." >&2
+      echo "       Use lowercase letters, digits and underscores; 'platform' and 'all' are reserved." >&2
+      exit 1
+    fi
+    SEEN_SCOPE["$env"]=1
+    claim_target "$account" "$env"
+  done < <(list_subdirs "$ACCOUNTS_DIR/$account")
+done
+ALL_SCOPES=("$PLATFORM_SCOPE")
+if [[ ${#SEEN_SCOPE[@]} -gt 0 ]]; then
+  mapfile -t -O 1 ALL_SCOPES < <(printf '%s\n' "${!SEEN_SCOPE[@]}" | LC_ALL=C sort)
+fi
+
+# Apply the operator's explicit narrowing (workflow_dispatch inputs).
+
+# Validated in the parent shell: inside the process substitution below a
+# failure would only exit the subshell, and a typo'd input would silently
+# select nothing.
 validate_choice() { # <wanted> <label> <candidates...>
   local wanted="$1" label="$2"; shift 2
   [[ "$wanted" == "all" ]] && return 0
@@ -83,6 +146,15 @@ validate_choice() { # <wanted> <label> <candidates...>
 }
 validate_choice "$ONLY_LAYER"   layer   "${ALL_LAYERS[@]}"
 validate_choice "$ONLY_ACCOUNT" account "${ALL_ACCOUNTS[@]}"
+validate_choice "$ONLY_SCOPE"   environment "${ALL_SCOPES[@]}"
+# Each is valid alone, but an account without that environment would select
+# nothing and go green having done nothing - the same trap as a typo.
+if [[ "$ONLY_ACCOUNT" != "all" && "$ONLY_SCOPE" != "all" && "$ONLY_SCOPE" != "$PLATFORM_SCOPE" \
+      && ! -d "$ACCOUNTS_DIR/$ONLY_ACCOUNT/$ONLY_SCOPE" ]]; then
+  echo "::error::account '$ONLY_ACCOUNT' has no environment '$ONLY_SCOPE'. Its environments:" \
+       "$PLATFORM_SCOPE $(list_subdirs "$ACCOUNTS_DIR/$ONLY_ACCOUNT" | tr '\n' ' ')" >&2
+  exit 1
+fi
 
 select_from() { # <wanted> <label> <candidates...> - pre-validated above
   local wanted="$1"; shift 1
@@ -91,6 +163,7 @@ select_from() { # <wanted> <label> <candidates...> - pre-validated above
 
 mapfile -t LAYERS   < <(select_from "$ONLY_LAYER"   "${ALL_LAYERS[@]}")
 mapfile -t ACCOUNTS < <(select_from "$ONLY_ACCOUNT" "${ALL_ACCOUNTS[@]}")
+mapfile -t SCOPES   < <(select_from "$ONLY_SCOPE"   "${ALL_SCOPES[@]}")
 
 # Predicates read straight out of the Terraform source.
 
@@ -114,13 +187,73 @@ layer_looks_up_zones() {
   grep -rhqE '^[[:space:]]*data[[:space:]]+"cloudflare_zone"' "$LAYERS_DIR/$1"/*.tf 2>/dev/null
 }
 
+layer_active() { # <account> <scope> <layer>
+  [[ -f "$(scope_dir "$1" "$2")/$3.tfvars" ]]
+}
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Validated before anything is selected, so a bad declaration or a misplaced
+# file fails the run instead of quietly planning a second copy of a singleton.
+for layer in "${ALL_LAYERS[@]}"; do
+  stray="$(grep -lE '^[[:space:]]*deployment_scope[[:space:]]*=' "$LAYERS_DIR/$layer"/*.tf 2>/dev/null \
+    | grep -v '/scope\.tf$' || true)"
+  [[ -z "$stray" ]] || {
+    echo "ERROR: '$layer' sets deployment_scope in $stray." >&2
+    echo "       Only $LAYERS_DIR/$layer/scope.tf is read. Move the local there." >&2
+    exit 1
+  }
+  [[ -f "$LAYERS_DIR/$layer/scope.tf" ]] || continue
+
+  # Fails, with its own message, on a value it does not know.
+  declared_scope="$(bash "$SCRIPT_DIR/layer-scope.sh" "$LAYERS_DIR/$layer")" || exit 1
+
+  case "$declared_scope" in
+    platform)
+      misplaced=()
+      for account in "${ALL_ACCOUNTS[@]}"; do
+        while read -r env; do
+          [[ -n "$env" ]] || continue
+          [[ -f "$ACCOUNTS_DIR/$account/$env/$layer.tfvars" ]] && misplaced+=("$ACCOUNTS_DIR/$account/$env/$layer.tfvars")
+        done < <(list_subdirs "$ACCOUNTS_DIR/$account")
+      done
+      if [[ ${#misplaced[@]} -gt 0 ]]; then
+        echo "ERROR: '$layer' is platform-only (see $LAYERS_DIR/$layer/scope.tf), but found:" >&2
+        printf '         %s\n' "${misplaced[@]}" >&2
+        echo "       It manages account-wide settings, so it has one state per account." >&2
+        echo "       Move the file to the account folder." >&2
+        exit 1
+      fi
+      ;;
+    single)
+      clash=0
+      for account in "${ALL_ACCOUNTS[@]}"; do
+        holders=()
+        while read -r sc; do
+          [[ -n "$sc" ]] || continue
+          f="$(scope_dir "$account" "$sc")/$layer.tfvars"
+          [[ -f "$f" ]] && holders+=("$f")
+        done < <(account_scopes "$account")
+        if [[ ${#holders[@]} -gt 1 ]]; then
+          echo "ERROR: '$layer' may run in one folder per account (see $LAYERS_DIR/$layer/scope.tf), but $account has:" >&2
+          printf '         %s\n' "${holders[@]}" >&2
+          clash=1
+        fi
+      done
+      if [[ $clash -eq 1 ]]; then
+        echo "       It owns an account-wide object, so two states would overwrite each other." >&2
+        echo "       Merge the files into one folder." >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
 # A layer's self-declared apply tier
 layer_declared_tier() {
   local f="$LAYERS_DIR/$1/tier.tf" n
   [[ -f "$f" ]] || return 0
-  # `|| true` because a tier.tf with no parseable assignment is a real case that
-  # the validation below reports properly; under `set -o pipefail` an empty grep
-  # would otherwise abort the script here with nothing said about why.
+  # `|| true`: a tier.tf with no assignment is reported below, not by pipefail.
   n="$(grep -oE '^[[:space:]]*apply_tier[[:space:]]*=[[:space:]]*[0-9]+' "$f" \
     | grep -oE '[0-9]+$' | head -n1 || true)"
   [[ -n "$n" ]] || return 0
@@ -138,25 +271,38 @@ tfvars_assignments() {
 # on the "nothing changed" path.
 declare -A PAIRS=()
 
-add_pair() {
+add_pair() { # <account> <scope> <layer> - only if selected and the layer runs there
   in_list "$1" "${ACCOUNTS[@]}" || return 0
-  in_list "$2" "${LAYERS[@]}"   || return 0
-  PAIRS["$1|$2"]=1
+  in_list "$2" "${SCOPES[@]}"   || return 0
+  in_list "$3" "${LAYERS[@]}"   || return 0
+  layer_active "$1" "$2" "$3"   || return 0
+  PAIRS["$1|$2|$3"]=1
 }
-add_layer_everywhere() { local a; for a in "${ACCOUNTS[@]}"; do add_pair "$a" "$1"; done; }
-add_account_everywhere() { local l; for l in "${LAYERS[@]}"; do add_pair "$1" "$l"; done; }
+add_scope_everywhere() { # <account> <scope> - every layer that runs in it
+  local l; for l in "${LAYERS[@]}"; do add_pair "$1" "$2" "$l"; done
+}
+add_account_everywhere() { # <account> - every scope, every layer
+  local sc
+  while read -r sc; do add_scope_everywhere "$1" "$sc"; done < <(account_scopes "$1")
+}
+add_layer_everywhere() { # <layer> - every account, every scope
+  local a sc
+  for a in "${ACCOUNTS[@]}"; do
+    while read -r sc; do add_pair "$a" "$sc" "$1"; done < <(account_scopes "$a")
+  done
+}
 add_everything() { local a; for a in "${ACCOUNTS[@]}"; do add_account_everywhere "$a"; done; }
 
 REASONS=()
 note() { REASONS+=("$1"); }
 
 if [[ "$FORCE_ALL" == "true" ]]; then
-  note "FORCE_ALL set - selecting every account x layer pair."
+  note "FORCE_ALL set - selecting every run the tree defines."
   add_everything
 elif [[ -z "${CHANGED_FILES:-}" ]] && { [[ -z "$BASE_SHA" ]] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; }; then
   # No usable base (first push to a branch, force push, or a manual run without
   # one). Fail safe by planning everything rather than silently planning nothing.
-  note "No usable base commit ('${BASE_SHA:-none}') - selecting every pair."
+  note "No usable base commit ('${BASE_SHA:-none}') - selecting every run."
   add_everything
 else
   if [[ -n "${CHANGED_FILES:-}" ]]; then
@@ -165,7 +311,10 @@ else
     mapfile -t CHANGED <<<"$CHANGED_FILES"
     note "Changed files supplied explicitly: ${#CHANGED[@]}"
   else
-    mapfile -t CHANGED < <(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- || true)
+    # --no-renames: a moved file is a delete plus an add here. Rename detection
+    # would list only the new path, so moving waf.tfvars into prod/ would never
+    # report that the platform scope's waf state was left behind.
+    mapfile -t CHANGED < <(git diff --no-renames --name-only "$BASE_SHA" "$HEAD_SHA" -- || true)
     note "Changed files between ${BASE_SHA:0:8} and ${HEAD_SHA:0:8}: ${#CHANGED[@]}"
   fi
 
@@ -181,28 +330,50 @@ else
       "$LAYERS_DIR"/*)
         layer="$(cut -d/ -f3 <<<"$f")"
         if in_list "$layer" "${ALL_LAYERS[@]}"; then
-          note "$f -> layer $layer, all accounts"
+          note "$f -> layer $layer, everywhere it runs"
           add_layer_everywhere "$layer"
         fi
         ;;
 
-      "$ACCOUNTS_DIR"/*.tfvars|"$ACCOUNTS_DIR"/*/*.tfvars)
-        account="$(cut -d/ -f3 <<<"$f")"
+      "$ACCOUNTS_DIR"/*.tfvars)
+        # <accounts>/<account>/<file> is the platform scope,
+        # <accounts>/<account>/<env>/<file> an environment.
+        IFS=/ read -r -a parts <<<"${f#"$ACCOUNTS_DIR"/}"
+        account="${parts[0]}"
+        case "${#parts[@]}" in
+          2) scope="$PLATFORM_SCOPE" ;;
+          3) scope="${parts[1]}" ;;
+          *) continue ;;
+        esac
         in_list "$account" "${ALL_ACCOUNTS[@]}" || continue
-        case "$(basename "$f")" in *.local.tfvars) continue ;; esac
+        base="$(basename "$f")"
+        case "$base" in *.local.tfvars) continue ;; esac
+
+        # account.tfvars is inherited by every environment of the account.
+        if [[ "$scope" == "$PLATFORM_SCOPE" && "$base" == "account.tfvars" ]]; then
+          note "$f -> every scope of $account (inherited)"
+          add_account_everywhere "$account"
+          continue
+        fi
 
         if [[ ! -f "$f" ]]; then
           # Deleted at HEAD: we cannot read which variables it owned, so treat
-          # the whole account as affected.
-          note "$f -> deleted, selecting all layers for $account"
-          add_account_everywhere "$account"
+          # the whole scope as affected. If it was a <layer>.tfvars, that layer
+          # no longer runs here and nothing plans its state again.
+          note "$f -> deleted, selecting all layers for $account / $scope"
+          if in_list "${base%.tfvars}" "${ALL_LAYERS[@]}"; then
+            msg="${base%.tfvars} no longer runs for $account / $scope. Whatever its state holds stays at Cloudflare, unmanaged."
+            note "WARNING: $msg"
+            echo "::warning::$msg" >&2
+          fi
+          add_scope_everywhere "$account" "$scope"
           continue
         fi
 
         mapfile -t assigned < <(tfvars_assignments "$f")
         if [[ ${#assigned[@]} -eq 0 ]]; then
-          note "$f -> comments only, selecting all layers for $account"
-          add_account_everywhere "$account"
+          note "$f -> comments only, selecting all layers for $account / $scope"
+          add_scope_everywhere "$account" "$scope"
           continue
         fi
         for layer in "${ALL_LAYERS[@]}"; do
@@ -210,9 +381,9 @@ else
           for v in "${assigned[@]}"; do
             layer_declares_var "$layer" "$v" || { all_declared=false; break; }
           done
-          if [[ "$all_declared" == true ]]; then
-            note "$f -> $layer / $account (declares: ${assigned[*]})"
-            add_pair "$account" "$layer"
+          if [[ "$all_declared" == true ]] && layer_active "$account" "$scope" "$layer"; then
+            note "$f -> $layer / $account / $scope (declares: ${assigned[*]})"
+            add_pair "$account" "$scope" "$layer"
           fi
         done
         ;;
@@ -232,12 +403,11 @@ if [[ ${#PAIRS[@]} -eq 0 ]]; then
   matrix='[]'
 else
   matrix="$(printf '%s\n' "${!PAIRS[@]}" | LC_ALL=C sort \
-    | jq -R -c 'split("|") | {account: .[0], layer: .[1]}' | jq -s -c '.')"
+    | jq -R -c --arg platform "$PLATFORM_SCOPE" 'split("|")
+        | {account: .[0], scope: .[1], layer: .[2],
+           target: (if .[1] == $platform then .[0] else "\(.[0])-\(.[1])" end)}' \
+    | jq -s -c '.')"
 fi
-
-layers_json="$(printf '%s\n' "${ALL_LAYERS[@]}" | jq -R -c '.' | jq -s -c '.')"
-by_layer="$(jq -c -n --argjson m "$matrix" --argjson ls "$layers_json" \
-  'reduce $ls[] as $l ({}; .[$l] = [$m[] | select(.layer == $l) | .account])')"
 
 # ---------------------------------------------------------------------------
 # Apply order, derived from the source rather than from directory names.
@@ -254,12 +424,9 @@ by_layer="$(jq -c -n --argjson m "$matrix" --argjson ls "$layers_json" \
 # dependency within one state.
 #
 # A layer the derivation cannot place declares its own tier in tier.tf, and that
-# declaration wins. Every declaration is validated first, before any of them is
-# used, so a bad one fails the run loudly instead of quietly reordering the fleet.
+# declaration wins. Every declaration is validated before any of them is used.
 for layer in "${ALL_LAYERS[@]}"; do
-  # `apply_tier` set anywhere but tier.tf is the worst kind of mistake here: it
-  # reads to a human as a layer that has declared its tier, while the layer goes
-  # on being classified by derivation.
+  # `apply_tier` outside tier.tf would look declared but be silently ignored.
   stray="$(grep -lE '^[[:space:]]*apply_tier[[:space:]]*=' "$LAYERS_DIR/$layer"/*.tf 2>/dev/null \
     | grep -v '/tier\.tf$' || true)"
   [[ -z "$stray" ]] || {
@@ -329,11 +496,9 @@ apply_order="$(jq -c -n \
 any=true
 [[ "$matrix" == "[]" ]] && any=false
 
-# A GitHub Actions job graph is static YAML: a workflow cannot grow a new
-# sequential stage at runtime, so apply.yml declares one plan+apply stage pair
-# per tier and consumes tier0/tier1 below. tier_count exists so apply.yml can
-# fail loudly if the derived dependency graph ever grows deeper than the stages
-# it defines, instead of silently never applying the extra tier.
+# A job graph is static YAML, so terraform-apply.yml declares one plan+apply
+# stage pair per tier. tier_count lets it fail loudly if the derived graph ever
+# grows deeper than the stages it defines.
 tier_matrix() { # <tier layers...> -> pairs from $matrix whose layer is in the tier
   jq -c -n --argjson m "$matrix" --argjson ls "$(tier_json "$@")" \
     '[$m[] | select(.layer as $l | $ls | index($l))]'
@@ -348,7 +513,6 @@ emit_bool() { [[ "$1" == "[]" ]] && echo false || echo true; }
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
     echo "matrix=$matrix"
-    echo "by_layer=$by_layer"
     echo "apply_order=$apply_order"
     echo "tier_count=$tier_count"
     echo "tier0=$tier0"
@@ -363,14 +527,14 @@ fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
-    echo "### Selected account x layer pairs"
+    echo "### Selected runs"
     echo
     if [[ "$any" == false ]]; then
       echo "_None - no Terraform-affecting files changed._"
     else
-      echo "| Account | Layer |"
-      echo "|---|---|"
-      jq -r '.[] | "| \(.account) | \(.layer) |"' <<<"$matrix"
+      echo "| Account | Scope | Layer |"
+      echo "|---|---|---|"
+      jq -r '.[] | "| \(.account) | \(.scope) | \(.layer) |"' <<<"$matrix"
     fi
     echo
     echo "Apply order (tiers run in sequence, layers within a tier in parallel):"
@@ -387,7 +551,6 @@ fi
 
 printf '%s\n' "${REASONS[@]}" >&2
 echo "matrix=$matrix"
-echo "by_layer=$by_layer"
 echo "apply_order=$apply_order"
 echo "tier_count=$tier_count"
 echo "tier0=$tier0"

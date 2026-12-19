@@ -19,7 +19,7 @@ locals {
 
   # Grouped before it is indexed: Cloudflare is free to ship the same name under
   # two parents, and a bare `for` would fail the plan on the duplicate key. A
-  # subcategory still wins over a parent of the same name, as before.
+  # subcategory wins over a parent of the same name.
   category_ids_by_name = merge(
     {
       for name, ids in {
@@ -428,11 +428,11 @@ locals {
     ],
   ]))
 
-  # Catalogue entries sharing a word with something that did not resolve. The
-  # catalogue runs past 1500 entries and is not printable, and the names are not
-  # the ones the SaaS application selector shows, so a bare "no match" leaves an
-  # operator guessing. Words of three characters or fewer are skipped because
-  # "365" and "ID" match most of the catalogue.
+  # Catalogue entries sharing a word with something that did not resolve, as
+  # suggestions: the catalogue runs past 1500 entries and is not printable, and
+  # its names are not the ones the SaaS application selector shows. Words of
+  # three characters or fewer are skipped because "365" and "ID" match most of
+  # the catalogue.
   application_name_suggestions = slice(
     sort(distinct([
       for candidate in keys(local.application_ids_by_name) : candidate
@@ -451,9 +451,6 @@ locals {
     ])))
   )
 
-  # The baseline occupies the low precedences on purpose. Gateway stops at the
-  # first allow or block that matches, so an account tree rule in front of a
-  # platform block is a platform block that never runs.
   reserved_precedence_violations = sort([
     for key, policy in var.gateway_policies : "gateway_policies.${key} (type = \"${policy.type}\", precedence = ${policy.precedence})"
     if policy.precedence < var.reserved_precedence_ceiling

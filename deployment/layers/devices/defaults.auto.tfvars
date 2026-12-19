@@ -10,7 +10,7 @@ default_device_allow_mode_switch = false
 
 # Traffic and DNS: the only mode in which every Gateway policy type applies.
 # Add posture_only for devices that should report posture without being
-# filtered, or 1dot1 for DNS-only filtering, on a pull request that says why.
+# filtered, or 1dot1 for DNS-only filtering.
 allowed_device_service_modes = ["warp"]
 
 # An exclusion broader than a /8 of routable space takes most traffic out of

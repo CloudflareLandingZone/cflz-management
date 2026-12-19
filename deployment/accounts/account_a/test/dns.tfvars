@@ -11,7 +11,7 @@ dns_config = {
   primary = {
     dns_records = [
       { name = "@", type = "A", content = "198.51.100.20", ttl = 1, proxied = true },
-      { name = "www", type = "CNAME", content = "example.net", ttl = 1, proxied = true },
+      { name = "www", type = "CNAME", content = "yourorg-test.example", ttl = 1, proxied = true },
     ]
   }
 }

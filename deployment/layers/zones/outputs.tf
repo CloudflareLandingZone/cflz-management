@@ -1,6 +1,5 @@
-# Later layers resolve zones by name through data.cloudflare_zone rather than
-# consuming these outputs, so the layers stay decoupled and can be applied
-# independently. These exist for operators and pipeline reporting.
+# Other layers resolve zones through data.cloudflare_zone, not these outputs.
+# These are for operators and pipeline reporting.
 
 output "zones" {
   description = "Per-zone identifiers and activation state, keyed by zone key."
@@ -15,7 +14,7 @@ output "zones" {
 }
 
 output "name_servers" {
-  description = "Authoritative name servers per zone key. These must be set at the registrar before a zone leaves 'pending' - the usual reason an apply succeeds but the zone never activates, and why the waf and load_balancing layers can then fail to resolve it."
+  description = "Authoritative name servers per zone key. Set these at the registrar: until then the zone stays 'pending' and the waf and load_balancing layers can fail to resolve it."
   value       = { for key, zone in module.zones : key => zone.name_servers }
 }
 

@@ -13,11 +13,11 @@ terraform {
   # ---------------------------------------------------------------------------
   # https://developers.cloudflare.com/terraform/advanced-topics/remote-backend/
   #
-  # One state per account per layer:
+  # One state per layer per folder: the account folder or one environment.
   #
   #   terraform init -reconfigure \
   #     -backend-config="bucket=<state-bucket>" \
-  #     -backend-config="key=<account_key>/notifications.tfstate" \
+  #     -backend-config="key=<account>[/<env>]/notifications.tfstate" \
   #     -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
   #
   # Credentials come from the environment, NEVER from this file:
@@ -32,16 +32,13 @@ terraform {
   # reasoning, including why required_version is 1.12.
   #
   # THIS LAYER'S STATE HOLDS EVERY WEBHOOK URL AND cf-webhook-auth SECRET in
-  # plain text, because Terraform records what it sent. A Slack, Discord, Google
-  # Chat or Feishu webhook URL is itself the credential: anyone holding it can
-  # post into that channel as if they were Cloudflare. It also holds every alert
-  # recipient's email address. Treat a leak of this state, or of a saved plan of
-  # this layer, as a leak of each of those credentials, and rotate them at the
-  # chat service.
+  # plain text, plus every alert recipient's email address. A Slack, Discord,
+  # Google Chat or Feishu webhook URL is itself the credential. Treat a leak of
+  # this state, or of a saved plan of this layer, as a leak of each, and rotate
+  # them at the chat service.
   #
-  # Losing this state is the other failure mode worth naming. A rebuilt state
-  # creates a second copy of every policy and destination alongside the ones
-  # already at Cloudflare, so every alert arrives twice. Adopt the existing ones
+  # If this state is lost, the next apply creates a second copy of every policy
+  # and destination, so every alert arrives twice. Adopt the existing ones
   # instead - see imports.tf.
   #
   # Left commented so CI can run `terraform init -backend=false` with no R2

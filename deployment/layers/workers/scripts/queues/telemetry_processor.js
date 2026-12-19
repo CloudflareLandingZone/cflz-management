@@ -1,18 +1,16 @@
 /**
  * Telemetry ingest and batch writer.
  * NOTE: This .js file is purely an example, showing how a Worker uses the queue
- * and D1 bindings that accounts/<account>/workers.tfvars declares.
+ * and D1 bindings that accounts/<account>/<env>/workers.tfvars declares.
  *
- * Two handlers, which is the whole point of the pattern:
+ * Two handlers:
  *   fetch() is the producer. It validates an event, puts it on the queue and
  *           returns 202. Nothing the caller waits on touches the database, so a
- *           D1 outage costs a slower write later rather than a failed request
- *           now.
+ *           D1 outage delays the write rather than failing the request.
  *   queue() is the consumer. It receives up to batch_size events at once and
- *           writes them in one round trip, which is the difference between one
- *           D1 write per batch and one per request.
+ *           writes them in one D1 round trip.
  *
- * Bindings (configured via accounts/<account>/workers.tfvars):
+ * Bindings (configured via accounts/<account>/<env>/workers.tfvars):
  *   TELEMETRY_QUEUE  queue  Producer side. Writes are visible to the consumer
  *                           after the queue's delivery_delay, if any.
  *   TELEMETRY_DB     d1     The database this Worker writes batches into.
@@ -112,11 +110,9 @@ export default {
    * Consumer: write the batch, and fall back to one statement per message when
    * the batch fails.
    *
-   * A queue handler that throws puts the whole batch back, including the
-   * messages that were fine, so one permanently broken event would take the
-   * other forty-nine with it every time - and eventually dead letter all fifty.
-   * Acknowledging message by message keeps the retry to the message that earned
-   * it.
+   * A queue handler that throws retries the whole batch, so one permanently
+   * broken event would eventually dead letter every message in it.
+   * Acknowledging message by message limits the retry to the failing message.
    *
    * @param {MessageBatch<Record<string, unknown>>} batch
    * @param {{ TELEMETRY_QUEUE: Queue, TELEMETRY_DB: D1Database }} env
@@ -150,9 +146,8 @@ export default {
       } catch (error) {
         console.error(`event ${message.id} failed`, error);
 
-        // Explicit rather than implicit: retry() puts this one message back and
-        // counts against max_retries, after which the queue's dead letter queue
-        // gets it.
+        // retry() puts this one message back and counts against max_retries,
+        // after which the queue's dead letter queue gets it.
         message.retry();
       }
     }

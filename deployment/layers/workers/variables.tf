@@ -6,16 +6,16 @@
 # here but owned by the d1 layer. Holds its own state, so an apply here can
 # never propose destroying a zone or a database.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/zones.tfvars   - the zone inventory, shared with every layer
-#   accounts/<account>/d1.tfvars      - the D1 inventory, shared with the d1 layer
-#   accounts/<account>/workers.tfvars - the scripts and the storage they bind,
-#                                       consumed only here
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   zones.tfvars   - the zone inventory, shared with every layer
+#   d1.tfvars      - the D1 inventory, shared with the d1 layer
+#   workers.tfvars - the scripts and the storage they bind, consumed only here
 #
-# Worker source lives in this directory under `scripts/`, not in an account tree:
-# it is code, it is customer-agnostic, and it belongs where it can be reviewed as
-# code. An account tree names the file it wants and configures the bindings.
+# Worker source lives in this directory under `scripts/`, not in an account
+# tree. An account tree names the file it wants and configures the bindings.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -38,12 +38,8 @@ variable "zones" {
     no routes costs no API call here.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) The zone's Cloudflare rate plan. Unused by this
-                      layer, and declared only so that the shared inventory file
-                      can carry it for the zones and waf layers, which do gate on
-                      it. Terraform rejects a .tfvars attribute that the variable
-                      type does not declare, so omitting it here would break
-                      every layer's run rather than just this one's.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -75,7 +71,7 @@ variable "kv_namespaces" {
     - `max_managed_pairs` - (Optional) Per-namespace override of
                             `var.default_max_managed_kv_pairs`.
 
-    HOW BULK DATA SHOULD ACTUALLY GET IN
+    BULK DATA
     A namespace holding tens of thousands of rows - a redirect table, a product
     catalogue - does not belong in Terraform state. Terraform writes one key per
     API call, keeps every value in state, and re-plans all of them every run.
@@ -83,10 +79,6 @@ variable "kv_namespaces" {
     against the namespace ID this layer outputs:
 
       wrangler kv bulk put ./data/bulk/redirects-uk.json --namespace-id "$NAMESPACE_ID" --remote
-
-    That is the supported replacement for hand-rolled curl loops against the KV
-    bulk endpoint, and it keeps the data out of the plan while Terraform still
-    owns the namespace, the Worker and the binding.
 
     SECURITY: pairs written here are stored in Terraform state in plain text and
     appear in plan output. Nothing secret goes in KV through this layer.
@@ -108,7 +100,7 @@ variable "kv_namespaces" {
     condition = alltrue([
       for namespace in var.kv_namespaces : !(namespace.pairs != null && namespace.pairs_file != null)
     ])
-    error_message = "A kv_namespaces entry sets both pairs and pairs_file. They are two spellings of the same thing, and Terraform would have to pick one - say which you mean."
+    error_message = "A kv_namespaces entry sets both pairs and pairs_file. Set only one."
   }
 
   validation {
@@ -139,11 +131,7 @@ variable "d1_databases" {
     applies first, so a database is there to be found by the time this layer
     plans.
 
-    - `name` - Database name. The only field this layer reads; the rest are
-               declared so the shared inventory file can carry them for the d1
-               layer. Terraform rejects a .tfvars attribute that the variable
-               type does not declare, so omitting one here would break this
-               layer's run.
+    - `name` - Database name. The only field this layer reads.
   EOT
   type = map(object({
     name                  = string
@@ -198,14 +186,6 @@ variable "queues" {
                                   visibility_timeout_ms. See the queue_consumer
                                   module's `settings` description for what each
                                   one does and which consumer type it applies to.
-
-    WHAT A QUEUE IS FOR
-    A producer writes and returns; the consumer runs later, retries on failure,
-    and cannot make the visitor wait. That is the whole point - work that must not
-    fail the request, and work that is slower than the request. It is also why an
-    unconsumed queue is dangerous rather than idle: producers keep succeeding
-    while the backlog ages out at the retention period, and nothing reports what
-    was dropped.
   EOT
   type = map(object({
     name                     = string
@@ -257,7 +237,7 @@ variable "queues" {
       for queue in var.queues :
       queue.consumer == null || !(queue.consumer.worker_key != null && queue.consumer.script_name != null)
     ])
-    error_message = "A queue consumer sets both worker_key and script_name. Use worker_key for a Worker this layer owns - it is what orders the deploy before the consumer - and script_name for one it does not."
+    error_message = "A queue consumer sets both worker_key and script_name. Use worker_key for a Worker this layer owns, and script_name for one it does not."
   }
 
   validation {
@@ -265,7 +245,7 @@ variable "queues" {
       for queue in var.queues :
       queue.consumer == null || !(queue.consumer.dead_letter_queue_key != null && queue.consumer.dead_letter_queue != null)
     ])
-    error_message = "A queue consumer sets both dead_letter_queue_key and dead_letter_queue. Use the key for a queue this layer declares, so the account tree names a queue rather than repeating a string."
+    error_message = "A queue consumer sets both dead_letter_queue_key and dead_letter_queue. Use dead_letter_queue_key for a queue this layer declares, and dead_letter_queue for one it does not."
   }
 
   validation {
@@ -544,12 +524,8 @@ variable "worker_source_dir" {
   default     = "scripts"
   description = <<-EOT
     Directory inside this layer holding Worker source, which
-    `worker_scripts[*].script_file` is resolved against.
-
-    Kept configurable rather than hardcoded so a deployment can point at a
-    directory a build step writes into - but the default is the right answer for
-    a Worker small enough to commit as-is, which is what a redirect or header
-    Worker should be.
+    `worker_scripts[*].script_file` is resolved against. May point at a
+    directory a build step writes into.
   EOT
 }
 
@@ -572,10 +548,9 @@ variable "default_compatibility_date" {
   description = <<-EOT
     Runtime pin given to any Worker that names none, as YYYY-MM-DD.
 
-    A fleet-wide date is worth having: left null, Cloudflare picks one per upload,
-    so redeploying unchanged code can change how it behaves and nothing in the
-    plan says so. Moving this forward is a deliberate change that re-plans every
-    Worker at once, which is exactly the review it deserves.
+    Left null, Cloudflare picks one per upload, so redeploying unchanged code can
+    change how it behaves and nothing in the plan says so. Moving this forward
+    re-plans every Worker at once.
   EOT
 
   validation {
@@ -587,7 +562,7 @@ variable "default_compatibility_date" {
 variable "default_compatibility_flags" {
   type        = list(string)
   default     = []
-  description = "Runtime feature flags given to any Worker that names none. Empty is the right default - a flag is an opt-in to behaviour the pinned compatibility_date does not yet imply, and applying one fleet-wide affects Workers nobody tested it against."
+  description = "Runtime feature flags given to any Worker that names none. A flag set here applies to every Worker, including those never tested against it."
 }
 
 variable "default_usage_model" {
@@ -642,10 +617,9 @@ variable "default_observability" {
   description = <<-EOT
     Workers Logs settings applied to any Worker that declares none.
 
-    On by default. A Worker sits in the request path, and logging cannot be
-    applied retroactively to the requests you needed - the choice is made before
-    the incident, not during it. Sample a high-volume Worker with
-    `head_sampling_rate` rather than turning it off.
+    On by default: logging cannot be applied retroactively to past requests.
+    Sample a high-volume Worker with `head_sampling_rate` rather than turning it
+    off.
   EOT
 
   validation {
@@ -683,11 +657,9 @@ variable "default_queue_message_retention_period" {
     Seconds an unconsumed message is kept on any queue that names no period, 60 to
     1209600 (14 days). Null leaves Cloudflare's default of four days.
 
-    Retention is what a broken consumer is measured against: it is the time
-    available to notice and fix one before messages start expiring, and nothing
-    reports the ones that went. Four days covers a weekend; a queue whose work
-    cannot be lost wants longer, and a queue of cache invalidations that are
-    worthless after an hour wants less.
+    Retention is the time available to fix a broken consumer before messages
+    expire, unreported. A queue whose work cannot be lost wants longer; one of
+    short-lived cache invalidations wants less.
   EOT
 
   validation {
@@ -762,7 +734,7 @@ variable "allow_queues_without_consumer" {
     Such a queue is not idle - it is accepting messages. Producers keep
     succeeding, the backlog grows, and each message is dropped when it reaches the
     retention period, with nothing raising an error and nothing recording what was
-    lost. It looks healthy from every direction except the one that matters.
+    lost.
 
     Left false, a queue with no `consumer` fails the plan by name. A queue that
     another queue names as its dead letter queue is exempt: a holding pen for
@@ -781,9 +753,8 @@ variable "allow_queue_consumer_without_dead_letter_queue" {
   description = <<-EOT
     Whether a queue's consumer may be configured with no dead letter queue.
 
-    Without one, a message that fails `max_retries` times is deleted. No error,
-    no log line naming it, no copy to look at afterwards - the batch that broke
-    the consumer is exactly the batch nobody can examine.
+    Without one, a message that fails `max_retries` times is deleted, with no
+    error, no log line naming it and no copy to examine.
 
     Left false, a consumer with neither `dead_letter_queue_key` nor
     `dead_letter_queue` fails the plan. The dead letter queue is usually another
@@ -794,15 +765,13 @@ variable "allow_queue_consumer_without_dead_letter_queue" {
   EOT
 }
 
-# Resource tags (accounts/<account>/tags.tfvars)
+# Resource tags (tags.tfvars)
 variable "resource_tags" {
   description = <<-EOT
     Cloudflare resource tags. The same file reaches every layer that tags - zones,
     zerotrust, r2, workers and d1 - and each reads `defaults`, `allowed_values`
-    and its own section, ignoring the rest. Declared in full everywhere because
-    Terraform rejects a .tfvars attribute the type does not declare. This layer
-    reads `kv_namespaces`, `queues` and `worker_scripts`; `d1_databases` is the
-    d1 layer's.
+    and its own section, ignoring the rest. This layer reads `kv_namespaces`,
+    `queues` and `worker_scripts`; `d1_databases` is the d1 layer's.
 
     - `defaults`       - (Optional) Tags for every resource of every type.
     - `allowed_values` - (Optional) Tag key => the only values it may take, so

@@ -5,10 +5,11 @@
 #     -var-file=../../accounts/account_a/prod/zones.tfvars \
 #     -var-file=../../accounts/account_a/prod/r2.tfvars
 #
-# The Terraform state bucket does NOT belong here. A layer that manages the
-# bucket its own state lives in can propose destroying it, if you do add... be careful :D
+# The Terraform state bucket does NOT belong here: a layer that manages its own
+# state bucket can propose destroying it.
 #
-# A custom_domains hostname must NOT also appear in dns.tfvars - you do not need to add it to dns.tfvars!
+# A custom_domains hostname must NOT also appear in dns.tfvars; attaching the
+# domain creates its DNS record.
 
 r2_buckets = {
   # Private bucket, read server-side over the S3 API. No CORS, no public hostname.
@@ -36,7 +37,8 @@ r2_buckets = {
     ]
   }
 
-  # Public static assets, served from a hostname in the primary zone - WAF Rules etc will apply if you use public addresses
+  # Public static assets, served from a hostname in the primary zone, so that
+  # zone's WAF and other rules apply.
   public_assets = {
     name = "account-a-public-assets"
 

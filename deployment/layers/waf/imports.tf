@@ -1,9 +1,5 @@
-# Adopting the zone's existing Managed Rules entry point.
-#
-# Cloudflare deploys the Cloudflare Managed Ruleset to every zone on a paid plan
-# the moment the zone is created, meaning trying to deploy may fail for an API  because there is already an entry point.
-
-# Every ruleset on each zone this layer touches
+# Adopts each zone's existing http_request_firewall_managed entry point.
+# Cloudflare creates one on every paid-plan zone, and creating a second fails.
 data "cloudflare_rulesets" "this" {
   for_each = local.zones_with_managed_rulesets
 
@@ -11,7 +7,6 @@ data "cloudflare_rulesets" "this" {
 }
 
 import {
-  # Only zones that already have an entry point.
   for_each = {
     for key, ruleset_id in local.existing_managed_entrypoints : key => ruleset_id
     if ruleset_id != null
@@ -21,10 +16,8 @@ import {
   id = "zones/${data.cloudflare_zone.this[var.waf_policies[each.key].zone_key].id}/${each.value}"
 }
 
-# Adopting existing account entry points. An account may already have one from
-# the dashboard or an earlier tool; creating a second fails, so it is imported
-# and its rules replaced by this layer's on the first apply. Read only when
-# account-level WAF is on, so an unentitled account makes no extra API call.
+# Adopts existing account entry points (e.g. created in the dashboard): creating
+# a second fails, so it is imported and its rules replaced on the first apply.
 data "cloudflare_rulesets" "account" {
   count = var.account_waf_enabled ? 1 : 0
 

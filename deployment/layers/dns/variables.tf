@@ -1,9 +1,8 @@
 # Layer dns - DNS records for zones the zones layer owns.
 #
-# The zone inventory and the account ID are declared with the same shape and the
-# same text as in layers/zones, because accounts/<account>/zones.tfvars and
-# account.tfvars are passed to both and Terraform rejects a var file containing a
-# variable the root module does not declare. See .github/scripts/tf-varfiles.sh.
+# The zone inventory and the account ID are declared with the same shape as in
+# layers/zones: .github/scripts/tf-varfiles.sh passes zones.tfvars and
+# account.tfvars only to a layer that declares every variable they assign.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -21,9 +20,9 @@ variable "cloudflare_account_id" {
 
 variable "zones" {
   description = <<-EOT
-    Zone inventory: the logical key => domain name mapping for this account,
-    from accounts/<account>/zones.tfvars. Shared verbatim with every layer that
-    resolves a zone key to a zone ID.
+    Zone inventory: the logical key => domain name mapping, from zones.tfvars
+    in the same folder as this layer's tfvars. Shared verbatim with every layer
+    that resolves a zone key to a zone ID.
 
     This layer reads `domain_name` and nothing else - it is what
     data.cloudflare_zone filters on to turn a dns_config key into a zone ID.
@@ -33,10 +32,8 @@ variable "zones" {
     takes every DNS record with it.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) Declared only so this file remains passable to
-                      this layer; a var file carrying an attribute the root
-                      module does not accept is rejected outright. The rate plan
-                      is the zones layer's business, and nothing here reads it.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -72,15 +69,12 @@ variable "dns_config" {
   description = <<-EOT
     Per-zone DNS records, keyed by the same zone key as var.zones.
 
-    Split out of the zones layer's `zone_config` rather than sharing it: no two
-    files in an account tree may assign the same variable, because that is what
-    makes the layer-to-var-file mapping derivable (see tf-varfiles.sh). So the
-    zones layer keeps `zone_config` for zone settings and TLS posture, and this
-    layer owns `dns_config` for records.
+    Zone settings and TLS posture are the zones layer's `zone_config`. No two
+    var files in an account tree may assign the same variable (see
+    tf-varfiles.sh).
 
-    A zone key with no entry here simply has no Terraform-managed records. A key
-    that is not in var.zones fails the plan - see preflight.tf - because the
-    alternative is a records block that silently applies to nothing.
+    A zone key with no entry here has no Terraform-managed records. A key that
+    is not in var.zones fails the plan (see preflight.tf).
   EOT
   type = map(object({
     dns_records = optional(list(object({

@@ -5,9 +5,5 @@
 #
 # Device settings, device profiles and Local Domain Fallback all sit behind
 # that one grant - the same one the gateway and device_posture tokens hold.
-# Cloudflare has no narrower permission group for client configuration. The
-# separation this layer buys is of state and of review, not of API scope: a
-# split tunnel change can take a fleet off the network or out of Gateway's
-# sight, so it gets its own plan and its own approval gate. See
-# .github/workflows/README.md.
+# Cloudflare has no narrower permission group for client configuration.
 provider "cloudflare" {}

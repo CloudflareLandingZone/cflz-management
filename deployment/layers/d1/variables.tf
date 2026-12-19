@@ -1,26 +1,23 @@
 # Layer d1 - inputs.
 #
-# D1 databases and their schema migrations. Holds its own state, so an apply of
-# the workers layer - which redeploys scripts far more often than a database
-# changes - never has a database in its plan.
+# D1 databases and their schema migrations.
 #
-# Config files:
-#   accounts/<account>/account.tfvars - the account ID, shared with every layer
-#   accounts/<account>/d1.tfvars      - the database inventory, shared with the
-#                                       workers layer, which resolves a binding's
-#                                       d1_database_key against it by name
-#   accounts/<account>/tags.tfvars    - resource tags, shared with every layer
-#                                       that tags
+# Config files, read from the folder the layer runs in: accounts/<account>/ or
+# an environment folder inside it. account.tfvars always comes from the account
+# folder.
+#   account.tfvars - the account ID, shared with every layer
+#   d1.tfvars      - the database inventory, shared with the workers layer,
+#                    which resolves a binding's d1_database_key against it
+#   tags.tfvars    - resource tags, shared with every layer that tags
 #
 # d1.tfvars must assign `d1_databases` and nothing else. The pipeline passes a
 # file to a layer only when that layer declares every variable in it, so a
 # d1-only setting added there would stop the file reaching the workers layer,
-# and every d1 binding would fail its plan. Put an account's override of a
-# default or guardrail below in a file of its own, such as d1_settings.tfvars.
+# and every d1 binding would fail its plan. Put an override of a default or
+# guardrail below in a file of its own, such as d1_settings.tfvars.
 #
 # Schema lives in this directory under `migrations/`, not in an account tree: it
-# is code, it is customer-agnostic, and it belongs where it can be reviewed as
-# code.
+# is customer-agnostic code and is reviewed as code.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -53,8 +50,6 @@ variable "d1_databases" {
 
     SCHEMA AND DATA ARE NOT MANAGED HERE
     Terraform owns the database; the tables inside it belong to the application.
-    A migration is an ordered, one-way change that has to be applied in
-    sequence, which is not what a plan reconciling desired state does.
 
     Migrations are committed to this layer, in a directory named for the same key
     used here:
@@ -65,19 +60,16 @@ variable "d1_databases" {
     ID this layer outputs. See layers/d1/migrations/README.md.
 
     EXISTING DATABASES ARE ADOPTED, NOT DUPLICATED
-    A database that already exists under `name` - created with wrangler, in the
-    dashboard, or by the workers layer before D1 had a layer of its own - is
-    imported by the next plan rather than created again (see imports.tf). Its
-    jurisdiction must match the one declared here, or the plan fails rather than
-    replacing it.
+    A database that already exists under `name` is imported by the next plan
+    rather than created again (see imports.tf). Its jurisdiction must match the
+    one declared here, or the plan fails rather than replacing it.
 
     NAME AND JURISDICTION ARE REPLACE-ON-CHANGE
     Cloudflare fixes both when the database is created. Editing either destroys
     the database and creates another, and a destroyed D1 database takes every
-    row with it - there is no snapshot and no undo. A plan that proposes
-    replacing a database is a plan to lose its data; read it as such and export
-    first. The location hint is the exception: a change to it after creation is
-    ignored, because it moves nothing.
+    row with it - there is no snapshot and no undo. Export before applying a
+    plan that replaces a database. A change to the location hint after creation
+    is ignored.
 
     Renaming a key here destroys and recreates the database, for the same
     reason, and orphans its migrations directory.
@@ -155,9 +147,8 @@ variable "default_d1_read_replication_mode" {
     "auto" costs nothing extra and does nothing on its own - a Worker only reads
     from a replica when it uses the D1 Sessions API, and a replica is eventually
     consistent. Set it fleet-wide only where the Workers reading these databases
-    are written for it; a database under a `jurisdiction` is the case where it
-    actively works against the configuration, which
-    `allow_replicated_d1_in_jurisdiction` gates.
+    are written for it. A database under a `jurisdiction` is gated by
+    `allow_replicated_d1_in_jurisdiction`.
   EOT
 
   validation {
@@ -173,25 +164,20 @@ variable "allow_replicated_d1_in_jurisdiction" {
     Whether a D1 database under a `jurisdiction` may also have read replication
     turned on.
 
-    A jurisdiction is set because something requires the data to stay in one
-    place. Read replication asks Cloudflare to keep a copy of that data in every
-    supported region and serve reads from the nearest - the two are answers to
-    opposite questions, and the replication is the one that happens quietly.
-
-    Left false, a database declaring both fails the plan by name. Turn it on only
-    where the jurisdiction was a latency preference rather than a compliance
-    requirement, in which case `primary_location_hint` says what was actually
-    meant.
+    Read replication keeps a copy of the data in every supported region, which
+    defeats a jurisdiction. Left false, a database declaring both fails the plan
+    by name. Turn it on only where the jurisdiction was a latency preference
+    rather than a compliance requirement; `primary_location_hint` fits that
+    case better.
   EOT
 }
 
-# Resource tags (accounts/<account>/tags.tfvars)
+# Resource tags (tags.tfvars)
 variable "resource_tags" {
   description = <<-EOT
     Cloudflare resource tags. The same file reaches every layer that tags - zones,
     zerotrust, r2, workers and d1 - and each reads `defaults`, `allowed_values`
-    and its own section, ignoring the rest. Declared in full everywhere because
-    Terraform rejects a .tfvars attribute the type does not declare.
+    and its own section, ignoring the rest.
 
     - `defaults`       - (Optional) Tags for every resource of every type.
     - `allowed_values` - (Optional) Tag key => the only values it may take, so

@@ -4,9 +4,6 @@ locals {
     if contains([for p in var.rule_policies : p.zone_key], key)
   }
 
-  # One module instance per phase, but only for the policies that actually use
-  # that phase - an empty ruleset is not created, so a policy that only sets
-  # cache rules never appears in the transform or origin state at all.
   cache_policies = {
     for key, policy in var.rule_policies : key => policy
     if length(policy.cache_rules) > 0
@@ -106,8 +103,6 @@ locals {
     if !contains(keys(var.zones), policy.zone_key)
   ]
 
-  # A policy that names a zone and configures nothing. Legal, and silently does
-  # nothing, which is the problem: it reads as coverage that is not there.
   empty_policies = [
     for key, policy in var.rule_policies : key
     if length(policy.cache_rules) == 0

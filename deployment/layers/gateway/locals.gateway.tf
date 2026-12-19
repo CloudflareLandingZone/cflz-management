@@ -14,8 +14,6 @@
 
 locals {
   gateway_baseline_catalogue = {
-    # Cheapest enforcement point there is: the answer is refused before a
-    # connection exists, so nothing is dialled and nothing is decrypted.
     block_security_threats = {
       name        = "Baseline - block security threats (DNS)"
       type        = "dns"
@@ -35,10 +33,8 @@ locals {
       quarantine_file_types = null
     }
 
-    # The same categories again at L7, and not redundant. A DNS policy only sees
-    # the queries that come to Gateway's resolver, and a browser resolving over
-    # DNS-over-HTTPS to somebody else's resolver never sends one. The HTTP policy
-    # sees the connection either way.
+    # The same categories again at L7: a client resolving over DNS-over-HTTPS to
+    # another resolver never sends Gateway a DNS query to block.
     block_security_threats_http = {
       name        = "Baseline - block security threats (HTTP)"
       type        = "http"
@@ -77,9 +73,8 @@ locals {
       quarantine_file_types = null
     }
 
-    # The content block again at L7, for the same reason the threat block is
-    # repeated: a client resolving over somebody else's DNS-over-HTTPS never
-    # sends the DNS policy a query to refuse.
+    # The content block again at L7, for the same reason as
+    # block_security_threats_http.
     block_disallowed_content_http = {
       name        = "Baseline - block disallowed content categories (HTTP)"
       type        = "http"
@@ -99,10 +94,9 @@ locals {
       quarantine_file_types = null
     }
 
-    # Do Not Inspect by application TYPE. Cloudflare's own "Do Not Inspect" type
-    # gathers the hostnames it knows break under decryption (pinned clients,
-    # device management, OS update channels), and new members arrive without a
-    # pull request - which a list of named applications cannot offer.
+    # Do Not Inspect by application TYPE. Cloudflare maintains the membership of
+    # its "Do Not Inspect" type (pinned clients, device management, OS update
+    # channels), so new members arrive without a change here.
     bypass_trusted_application_types = {
       name        = "Baseline - do not inspect trusted application types"
       type        = "http"
@@ -122,7 +116,6 @@ locals {
       quarantine_file_types = null
     }
 
-    # Do Not Inspect policy
     bypass_trusted_applications = {
       name        = "Baseline - do not inspect trusted applications"
       type        = "http"

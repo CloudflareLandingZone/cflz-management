@@ -1,8 +1,6 @@
 # Cache, transform, origin, redirect and configuration rulesets, per zone.
-#
-# Five modules rather than one, because Cloudflare treats each phase as a
-# separate entry-point ruleset with its own schema - and because a zone that
-# needs only cache rules should not carry state for the other four.
+# One module per phase: each is a separate entry-point ruleset with its own
+# schema.
 
 # http_request_cache_settings. Last matching rule wins in this phase, so the
 # order within each policy's cache_rules list is the order of precedence,

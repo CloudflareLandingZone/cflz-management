@@ -3,8 +3,6 @@
 # SIEM or an object store as they are produced.
 #
 # ENTERPRISE ONLY
-#
-# One module instance per job.
 module "logpush_jobs" {
   source  = "CloudflareLandingZone/lz-logpush-job/cloudflare"
   version = "1.0.0"

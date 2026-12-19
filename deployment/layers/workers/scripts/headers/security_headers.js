@@ -1,11 +1,12 @@
 /**
  * Security Headers and Edge Telemetry Worker.
- * NOTE: This .js file is purely for example, I generated it using Gemini to provide an obvious example about how this would interface with the terraform.
+ * NOTE: Example only, generated with Gemini, showing how a Worker uses the
+ * bindings that workers.tfvars declares.
  *
  * Intercepts origin responses to enforce HTTP security headers and asynchronously
  * dispatches request telemetry without blocking the client response lifecycle.
  *
- * Bindings (configured via accounts/<account>/workers.tfvars):
+ * Bindings (configured via accounts/<account>/<env>/workers.tfvars):
  *   CONFIG       kv_namespace         optional. Dynamic security header overrides.
  *   API_SECRET   secrets_store_secret optional. Authentication token for telemetry endpoint.
  */
@@ -57,20 +58,17 @@ export default {
     const startTime = Date.now();
 
     try {
-      // Forward request to origin
       const response = await fetch(request);
 
       // Clone headers to mutate response
       const newHeaders = new Headers(response.headers);
 
-      // Apply default security headers if not already set by the origin
       for (const [headerName, headerValue] of Object.entries(DEFAULT_SECURITY_HEADERS)) {
         if (!newHeaders.has(headerName)) {
           newHeaders.set(headerName, headerValue);
         }
       }
 
-      // Check KV for runtime configuration overrides if available
       if (env.CONFIG) {
         const customCsp = await env.CONFIG.get("csp_override");
         if (customCsp) {
@@ -84,7 +82,6 @@ export default {
         headers: newHeaders,
       });
 
-      // Asynchronously log telemetry without blocking response delivery
       if (ctx && typeof ctx.waitUntil === "function") {
         const durationMs = Date.now() - startTime;
         ctx.waitUntil(recordTelemetry(request, modifiedResponse, durationMs, env.API_SECRET));

@@ -6,12 +6,9 @@
 #                     token - wrangler applies a migration through D1's query
 #                     endpoint, which takes Edit
 #
-# Nothing zone-scoped. A D1 database is reached only through a Worker binding,
-# which the workers layer writes with its own token, so this one can create and
-# alter databases but cannot put one in front of any request.
+# Nothing zone-scoped: a D1 database is reached only through a Worker binding,
+# which the workers layer writes with its own token.
 #
-# It can read and change every row in every database on the account, which is
-# a bigger capability than "creates databases" sounds. Keep it scoped to this
-# layer's environment and do not reuse it for the workers layer, which only
-# needs D1:Read to resolve a database name to its UUID.
+# D1:Edit can read and change every row in every database on the account. Keep
+# this token to this layer's environment; the workers layer needs only D1:Read.
 provider "cloudflare" {}

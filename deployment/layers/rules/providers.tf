@@ -11,10 +11,9 @@
 #   Zone:Read              so data.cloudflare_zone can resolve a zone key
 #                          to its ID
 #
-# A missing group fails only its own phase: without Origin Rules:Edit, a zone's
-# first http_request_origin ruleset failed with `403 request is not authorized`
-# while cache rules in the same apply succeeded. So a token that predates a
-# phase looks healthy until that phase is first used.
+# A missing group fails only its own phase, with `403 request is not
+# authorized`, so a token without it looks healthy until that phase is first
+# used.
 #
 # Not Zone Settings:Edit. A config rule overrides the zone's SSL mode for the
 # requests it matches without that grant, so this token can weaken TLS to the

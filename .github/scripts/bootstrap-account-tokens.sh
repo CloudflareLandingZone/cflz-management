@@ -21,7 +21,26 @@
 #   CSV_OUTPUT_PATH         Destination path for exported CSV.
 #   DRY_RUN                 1 = print planned tokens and policy payloads, touch nothing.
 #   ONLY_TOKEN              Restrict creation to a single token name (optional).
-#   ACCOUNT_WAF             1 = add Account WAF Write to terraform-waf-apply, for an
+#   TOKEN_ENVIRONMENT       Environment folder name (prod, dev, ...). Unset = the
+#                           platform scope: tokens for <account>-plan and
+#                           <account>-<layer>-apply. Set = a separate set for
+#                           that environment's <account>-<env>-plan and
+#                           <account>-<env>-<layer>-apply, named
+#                           terraform-<env>-..., so dev and prod never share a
+#                           credential. Platform-only layers and the per-account
+#                           tags token are left out of an environment's set.
+#                           Separate, not narrower: every token is account-owned
+#                           and its grants cover the whole account (all zones,
+#                           all Workers, ...), so prod's dns token can still edit
+#                           a dev zone. The split is in which GitHub Environment,
+#                           behind which reviewers, holds each token.
+#   TOKEN_ACCOUNT           Account folder name under deployment/accounts/
+#                           (optional). Set = only the tokens for layers that
+#                           have a <layer>.tfvars in that folder (or in its
+#                           TOKEN_ENVIRONMENT subfolder), and the next steps
+#                           print exact GitHub Environment names. Needs the
+#                           script to be run from the repository checkout.
+#   ACCOUNT_WAF            1 = add Account WAF Write to terraform-waf-apply, for an
 #                           account with the account-level WAF entitlement (optional).
 
 # If running script from PowerShell session use:
@@ -59,6 +78,99 @@ command -v jq >/dev/null 2>&1 || { echo "[ERROR] jq is required but not installe
 DRY_RUN="${DRY_RUN:-0}"
 ONLY_TOKEN="${ONLY_TOKEN:-all}"
 ACCOUNT_WAF="${ACCOUNT_WAF:-0}"
+TOKEN_ENVIRONMENT="${TOKEN_ENVIRONMENT:-}"
+
+if [[ -n "$TOKEN_ENVIRONMENT" && ! "$TOKEN_ENVIRONMENT" =~ ^[a-z0-9][a-z0-9_]*$ ]]; then
+  echo "[ERROR] TOKEN_ENVIRONMENT must be an environment folder name (lowercase letters, digits, underscores), got '$TOKEN_ENVIRONMENT'." >&2
+  exit 1
+fi
+# Reserved by tf-matrix.sh, which rejects folders with these names.
+if [[ "$TOKEN_ENVIRONMENT" == "platform" || "$TOKEN_ENVIRONMENT" == "all" ]]; then
+  echo "[ERROR] TOKEN_ENVIRONMENT='$TOKEN_ENVIRONMENT' is reserved. Leave it unset for the platform (account-level) set." >&2
+  exit 1
+fi
+
+# The account tree of the checkout this script sits in. Only used to check
+# TOKEN_ENVIRONMENT / TOKEN_ACCOUNT and to narrow the set; the script still
+# runs from a copy outside the repository when neither needs it.
+ACCOUNTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd || true)/deployment/accounts"
+TOKEN_ACCOUNT="${TOKEN_ACCOUNT:-}"
+SCOPE_DIR=""
+if [[ -n "$TOKEN_ACCOUNT" ]]; then
+  SCOPE_DIR="$ACCOUNTS_DIR/$TOKEN_ACCOUNT${TOKEN_ENVIRONMENT:+/$TOKEN_ENVIRONMENT}"
+  if [[ ! -d "$SCOPE_DIR" ]]; then
+    echo "[ERROR] TOKEN_ACCOUNT='$TOKEN_ACCOUNT'${TOKEN_ENVIRONMENT:+ with TOKEN_ENVIRONMENT='$TOKEN_ENVIRONMENT'}: no folder $SCOPE_DIR." >&2
+    exit 1
+  fi
+elif [[ -n "$TOKEN_ENVIRONMENT" && -d "$ACCOUNTS_DIR" ]]; then
+  # A typo here would mint a full write set under a name no environment uses.
+  found=false
+  for d in "$ACCOUNTS_DIR"/*/"$TOKEN_ENVIRONMENT"; do
+    if [[ -d "$d" ]]; then found=true; fi
+  done
+  if [[ "$found" != true ]]; then
+    echo "[ERROR] No account in $ACCOUNTS_DIR has an environment folder '$TOKEN_ENVIRONMENT'." >&2
+    echo "        Create deployment/accounts/<account>/$TOKEN_ENVIRONMENT/ first, or check the spelling." >&2
+    exit 1
+  fi
+fi
+
+# Platform-only layers (each has a scope.tf with deployment_scope = "platform"), plus the
+# tags token, which is one per account. None of them belongs to an environment.
+PLATFORM_ONLY_TOKENS=(
+  "terraform-accountgovernance-apply"
+  "terraform-deviceposture-apply"
+  "terraform-devices-apply"
+  "terraform-gateway-apply"
+  "terraform-tags-apply"
+  "terraform-wan-apply"
+  "terraform-zerotrust-apply"
+)
+
+# The name a token is created under: terraform-plan -> terraform-prod-plan.
+display_name() {
+  if [[ -n "$TOKEN_ENVIRONMENT" ]]; then echo "terraform-${TOKEN_ENVIRONMENT}-${1#terraform-}"; else echo "$1"; fi
+}
+
+# The layer directory each apply token is for, which is also what its GitHub
+# Environment is named after. terraform-plan has none; tags is the resource-tags
+# job, not a layer.
+declare -A TOKEN_LAYER=(
+  ["terraform-accountgovernance-apply"]="account_governance"
+  ["terraform-aigateway-apply"]="ai_gateway"
+  ["terraform-certificates-apply"]="certificates"
+  ["terraform-d1-apply"]="d1"
+  ["terraform-deviceposture-apply"]="device_posture"
+  ["terraform-devices-apply"]="devices"
+  ["terraform-dns-apply"]="dns"
+  ["terraform-gateway-apply"]="gateway"
+  ["terraform-loadbalancing-apply"]="load_balancing"
+  ["terraform-logpush-apply"]="logpush"
+  ["terraform-notifications-apply"]="notifications"
+  ["terraform-originpulls-apply"]="origin_pulls"
+  ["terraform-pages-apply"]="pages"
+  ["terraform-r2-apply"]="r2"
+  ["terraform-tags-apply"]="tags"
+  ["terraform-tunnels-apply"]="tunnels"
+  ["terraform-turnstile-apply"]="turnstile"
+  ["terraform-waf-apply"]="waf"
+  ["terraform-wan-apply"]="wan"
+  ["terraform-workers-apply"]="workers"
+  ["terraform-zerotrust-apply"]="zerotrust"
+  ["terraform-zone-apply"]="zones"
+)
+
+# The GitHub Environment a token goes in, as bootstrap-environments.sh and the
+# workflows name it.
+gh_environment() {
+  local account="${TOKEN_ACCOUNT:-<account_name>}"
+  local target="${account}${TOKEN_ENVIRONMENT:+-$TOKEN_ENVIRONMENT}"
+  case "$1" in
+    terraform-plan)       echo "${target}-plan" ;;
+    terraform-tags-apply) echo "${account}-tags-apply" ;;
+    *)                    echo "${target}-${TOKEN_LAYER[$1]}-apply" ;;
+  esac
+}
 
 echo "======================================================================"
 echo " Cloudflare Landing Zone: Account-Owned API Token Provisioning"
@@ -77,7 +189,6 @@ if [[ -z "$ACCOUNT_ID" ]]; then
   fi
 fi
 
-# Basic sanity check on Account ID format (hex string)
 if [[ ! "$ACCOUNT_ID" =~ ^[a-fA-F0-9]{32}$ ]]; then
   echo "[WARNING] Account ID '$ACCOUNT_ID' does not match the standard 32-character hexadecimal format." >&2
 fi
@@ -94,14 +205,22 @@ fi
 
 CSV_PATH="${CSV_OUTPUT_PATH:-}"
 if [[ -z "$CSV_PATH" ]]; then
-  default_csv="./cloudflare-account-tokens-${ACCOUNT_ID}.csv"
+  default_csv="./cloudflare-account-tokens-${ACCOUNT_ID}${TOKEN_ENVIRONMENT:+-$TOKEN_ENVIRONMENT}.csv"
   read -r -p "Enter destination path for secrets CSV [default: ${default_csv}]: " CSV_PATH
   CSV_PATH="${CSV_PATH:-$default_csv}"
 fi
 
-# If CSV_PATH is an existing directory or ends with a slash/backslash, append default filename
 if [[ -d "$CSV_PATH" || "$CSV_PATH" =~ [/\\]$ ]]; then
-  CSV_PATH="${CSV_PATH%/}/cloudflare-account-tokens-${ACCOUNT_ID}.csv"
+  CSV_PATH="${CSV_PATH%/}/cloudflare-account-tokens-${ACCOUNT_ID}${TOKEN_ENVIRONMENT:+-$TOKEN_ENVIRONMENT}.csv"
+fi
+
+# Checked before any token is created. The CSV is the only copy of each token
+# value, so overwriting one not yet imported - e.g. the platform set, by an
+# environment run straight after it - would leave live tokens nobody can read.
+if [[ "$DRY_RUN" != "1" && -s "$CSV_PATH" ]]; then
+  echo "[ERROR] $CSV_PATH already exists and may hold token values not yet imported." >&2
+  echo "        Import and delete it, or choose another CSV_OUTPUT_PATH." >&2
+  exit 1
 fi
 
 echo
@@ -109,22 +228,21 @@ echo "Configuration Summary:"
 echo "  Account ID:     $ACCOUNT_ID"
 echo "  CSV Output:     $CSV_PATH"
 echo "  Token Filter:   $ONLY_TOKEN"
+echo "  Scope:          ${TOKEN_ENVIRONMENT:-platform (account level)}"
+echo "  Account Folder: ${TOKEN_ACCOUNT:-any (not narrowed)}"
 echo "  Dry Run:        $([[ "$DRY_RUN" == "1" ]] && echo "Enabled (no changes will be made)" || echo "Disabled (tokens will be generated)")"
 echo
 
-# Retrieve available permission groups from Cloudflare API
 echo "Fetching available permission groups from Cloudflare API..."
 
 API_BASE="https://api.cloudflare.com/client/v4"
 
-# Attempt to list permission groups using the user/tokens endpoint
 PERM_GROUPS_RESP="$(curl -sS -X GET "${API_BASE}/user/tokens/permission_groups" \
   -H "Authorization: Bearer ${AUTH_TOKEN}" \
   -H "Content-Type: application/json")"
 
 SUCCESS="$(echo "$PERM_GROUPS_RESP" | jq -r '.success // false')"
 if [[ "$SUCCESS" != "true" ]]; then
-  # Fallback to account-specific endpoint if available
   PERM_GROUPS_RESP="$(curl -sS -X GET "${API_BASE}/accounts/${ACCOUNT_ID}/tokens/permission_groups" \
     -H "Authorization: Bearer ${AUTH_TOKEN}" \
     -H "Content-Type: application/json")"
@@ -139,8 +257,9 @@ fi
 
 PERM_GROUPS_JSON="$(echo "$PERM_GROUPS_RESP" | jq '.result')"
 
-# Helper function to look up permission group ID by pattern match
-# Supports multiple fallback candidate patterns (separated by pipe '|' or passed as separate arguments)
+# Prints the ID of the first permission group matching a candidate name: an
+# exact (normalised) match first, then a substring match. Each argument is a
+# candidate and may hold '|'-separated synonyms.
 resolve_perm_id() {
   local scope_type="$1" # "account" or "zone" or "any"
   shift
@@ -148,13 +267,11 @@ resolve_perm_id() {
   local match_id=""
 
   for candidate in "${candidates[@]}"; do
-    # Candidate may contain pipe-separated synonyms
     IFS='|' read -ra synonyms <<< "$candidate"
     for pattern in "${synonyms[@]}"; do
       local norm_pattern
       norm_pattern="$(echo "$pattern" | sed -E 's/[:\-_]/ /g; s/\bEdit\b/Write/I; s/ +/ /g; s/^ +| +$//g')"
 
-      # 1. Exact or normalised match
       match_id="$(echo "$PERM_GROUPS_JSON" | jq -r --arg pat "$norm_pattern" --arg orig "$pattern" --arg scope "$scope_type" '
         [
           .[] |
@@ -171,7 +288,6 @@ resolve_perm_id() {
         ] | first | .id // empty
       ')"
 
-      # 2. Contains match if exact not found
       if [[ -z "$match_id" ]]; then
         match_id="$(echo "$PERM_GROUPS_JSON" | jq -r --arg pat "$norm_pattern" --arg scope "$scope_type" '
           [
@@ -233,11 +349,10 @@ get_all_zerotrust_write_perms() {
   ]'
 }
 
-# Helper to find Resource Tagging write permissions at one scope ("account" or
-# "zone"). Resource Tagging is in beta and its permission groups are not in
-# Cloudflare's published list, so they are found by name. "Access: Tags" is
-# excluded by name: those are Access application tags, a different feature, and
-# a loose match on "Tags" would otherwise hand this token Access write.
+# Resource Tagging write permissions at one scope ("account" or "zone"). The
+# beta's permission groups are not in Cloudflare's published list, so they are
+# found by name. "Access: Tags" (Access application tags) is excluded, or a
+# loose match on "Tags" would grant Access write.
 get_tagging_write_perms() {
   echo "$PERM_GROUPS_JSON" | jq --arg scope "$1" '[
     .[] |
@@ -863,6 +978,12 @@ TOKEN_NAMES=(
 )
 
 if [[ "$ONLY_TOKEN" != "all" ]]; then
+  # Accept the environment's own name for a token too (terraform-prod-dns-apply
+  # for terraform-dns-apply), unless it is already a base name.
+  if [[ -n "$TOKEN_ENVIRONMENT" && -z "${TOKEN_SPECS[$ONLY_TOKEN]+x}" \
+        && "$ONLY_TOKEN" == "terraform-${TOKEN_ENVIRONMENT}-"* ]]; then
+    ONLY_TOKEN="terraform-${ONLY_TOKEN#"terraform-${TOKEN_ENVIRONMENT}-"}"
+  fi
   # By name rather than by spec: terraform-tags-apply is a real token whose spec
   # can be empty, and that is reported when it is provisioned, not as a typo.
   known=false
@@ -879,20 +1000,60 @@ else
   TARGET_TOKENS=("${TOKEN_NAMES[@]}")
 fi
 
+if [[ -n "$TOKEN_ENVIRONMENT" ]]; then
+  kept=()
+  for t in "${TARGET_TOKENS[@]}"; do
+    skip=false
+    for p in "${PLATFORM_ONLY_TOKENS[@]}"; do
+      if [[ "$p" == "$t" ]]; then skip=true; fi
+    done
+    if [[ "$skip" == true ]]; then
+      echo "Skipping $t: account-level only, not part of an environment's set."
+    else
+      kept+=("$t")
+    fi
+  done
+  if [[ ${#kept[@]} -eq 0 ]]; then
+    echo "[ERROR] Nothing to provision for environment '$TOKEN_ENVIRONMENT'." >&2
+    exit 1
+  fi
+  TARGET_TOKENS=("${kept[@]}")
+fi
+
+# With TOKEN_ACCOUNT, only what that folder runs: a write token for a layer with
+# no <layer>.tfvars there has no environment to go in, and would sit unused at
+# Cloudflare. The plan token is always needed; tags is one per account.
+if [[ -n "$SCOPE_DIR" ]]; then
+  kept=()
+  for t in "${TARGET_TOKENS[@]}"; do
+    layer="${TOKEN_LAYER[$t]:-}"
+    if [[ -z "$layer" || "$layer" == "tags" || -f "$SCOPE_DIR/$layer.tfvars" ]]; then
+      kept+=("$t")
+    else
+      echo "Skipping $t: no $layer.tfvars in $SCOPE_DIR."
+    fi
+  done
+  if [[ ${#kept[@]} -eq 0 ]]; then
+    echo "[ERROR] Nothing to provision for $SCOPE_DIR." >&2
+    exit 1
+  fi
+  TARGET_TOKENS=("${kept[@]}")
+fi
+
 echo "Tokens to provision:"
 for t in "${TARGET_TOKENS[@]}"; do
-  echo "  - $t"
+  echo "  - $(display_name "$t")"
 done
 echo
 
 if [[ "$DRY_RUN" == "1" ]]; then
   echo "--- DRY RUN DETAILS ---"
   for t in "${TARGET_TOKENS[@]}"; do
-    echo "[$t Payload]:"
+    echo "[$(display_name "$t") Payload]:"
     if [[ -z "${TOKEN_SPECS[$t]}" ]]; then
       echo "  (none - no matching permission group in the catalogue, see the warning above)"
     else
-      echo "${TOKEN_SPECS[$t]}" | jq .
+      echo "${TOKEN_SPECS[$t]}" | jq --arg name "$(display_name "$t")" '.name = $name'
     fi
     echo
   done
@@ -900,7 +1061,6 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
-# Prepare CSV output file with restricted permissions
 mkdir -p "$(dirname "$CSV_PATH")"
 touch "$CSV_PATH"
 chmod 600 "$CSV_PATH"
@@ -909,9 +1069,11 @@ echo "Token Name,Token ID,Token Value,Scope,Created At" > "$CSV_PATH"
 TIMESTAMP="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 CREATED_COUNT=0
 FAILED_COUNT=0
+CREATED_SPECS=()
 
-for token_name in "${TARGET_TOKENS[@]}"; do
-  payload="${TOKEN_SPECS[$token_name]}"
+for spec_name in "${TARGET_TOKENS[@]}"; do
+  payload="${TOKEN_SPECS[$spec_name]}"
+  token_name="$(display_name "$spec_name")"
   echo -n "Provisioning token: ${token_name}... "
 
   if [[ -z "$payload" ]]; then
@@ -921,7 +1083,8 @@ for token_name in "${TARGET_TOKENS[@]}"; do
     continue
   fi
 
-  # Dispatch POST /accounts/{account_id}/tokens
+  payload="$(jq --arg name "$token_name" '.name = $name' <<<"$payload")"
+
   RESPONSE="$(curl -sS -X POST "${API_BASE}/accounts/${ACCOUNT_ID}/tokens" \
     -H "Authorization: Bearer ${AUTH_TOKEN}" \
     -H "Content-Type: application/json" \
@@ -933,13 +1096,12 @@ for token_name in "${TARGET_TOKENS[@]}"; do
     TOKEN_ID="$(echo "$RESPONSE" | jq -r '.result.id')"
     TOKEN_VALUE="$(echo "$RESPONSE" | jq -r '.result.value')"
     
-    # Identify token scope summary for documentation
-    SCOPE_SUMMARY="Account: ${ACCOUNT_ID}"
+    SCOPE_SUMMARY="Account: ${ACCOUNT_ID}; Environment: $(gh_environment "$spec_name")"
     
-    # Append to CSV
     echo "\"${token_name}\",\"${TOKEN_ID}\",\"${TOKEN_VALUE}\",\"${SCOPE_SUMMARY}\",\"${TIMESTAMP}\"" >> "$CSV_PATH"
     echo "SUCCESS (ID: ${TOKEN_ID})"
     CREATED_COUNT=$((CREATED_COUNT + 1))
+    CREATED_SPECS+=("$spec_name")
   else
     echo "FAILED"
     echo "[ERROR] API response for ${token_name}:" >&2
@@ -962,32 +1124,28 @@ SECURITY WARNING & NEXT STEPS:
 1. Token secrets have been saved to: $CSV_PATH
    Permissions on this file have been set to 0600 (owner read/write only).
 
-2. Upload each token into its corresponding GitHub Environment Secret:
-   (Replace <account_name> with your target account directory name in deployment/accounts/)
+2. Upload each token into its corresponding GitHub Environment Secret, typing
+   the value at the prompt so it stays out of shell history. These tokens are
+   for: ${TOKEN_ENVIRONMENT:-the platform scope (account level)}.
+EOF
+if [[ -z "$TOKEN_ACCOUNT" ]]; then
+  echo "   Replace <account_name> with the account directory name in deployment/accounts/,"
+  echo "   and skip any environment that does not exist: only layers with a <layer>.tfvars"
+  echo "   in that folder get one."
+fi
+echo
+for t in "${CREATED_SPECS[@]}"; do
+  printf '   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env %-45s (%s)\n' \
+    "$(gh_environment "$t")" "$(display_name "$t")"
+done
+cat <<EOF
 
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-plan
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-account_governance-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-ai_gateway-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-certificates-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-d1-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-device_posture-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-devices-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-dns-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-gateway-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-load_balancing-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-logpush-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-notifications-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-origin_pulls-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-pages-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-r2-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-tags-apply   (terraform-tags-apply)
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-tunnels-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-turnstile-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-waf-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-wan-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-workers-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-zerotrust-apply
-   gh secret set CLOUDFLARE_API_TOKEN --repo <owner/repo> --env <account_name>-zones-apply
+   Not created here - make these by hand where the folder has the layer (scopes
+   in VARIABLES_AND_SECRETS.md): bulk_redirects, lists, rules.
+
+   Every token is account-owned and reaches the whole account, not just the
+   scope it was made for: what keeps scopes apart is which GitHub Environment
+   holds it and who must approve the apply.
 
 3. IMPORTANT: Once imported into GitHub Secrets, PERMANENTLY
    DELETE the CSV file. If any token is exposed, rotate it immediately in the

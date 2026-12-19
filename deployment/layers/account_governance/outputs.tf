@@ -4,7 +4,7 @@ output "member_ids" {
 }
 
 output "member_statuses" {
-  description = "Invitation state per email address. \"pending\" means the person has not yet accepted the emailed invitation and cannot sign in - the usual reason a member appears to have been added but nothing works."
+  description = "Invitation state per email address. \"pending\" means the person has not yet accepted the emailed invitation and cannot sign in."
   value       = module.account_governance.member_statuses
 }
 

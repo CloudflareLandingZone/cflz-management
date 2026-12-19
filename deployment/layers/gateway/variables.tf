@@ -418,15 +418,11 @@ variable "gateway_baseline_policies" {
                                                     sandbox. Needs
                                                     gateway_quarantine_file_types.
 
-    block_security_threats_http and block_disallowed_content_http exist because
-    DNS filtering is not a control a determined client has to cooperate with:
-    a browser resolving over DNS-over-HTTPS to a resolver that is not Gateway
-    never asks the DNS policy. The HTTP policy sees the connection regardless.
+    The _http variants catch clients resolving over DNS-over-HTTPS to a resolver
+    that is not Gateway, which the DNS policy never sees.
 
-    Selecting a baseline whose parameter list is empty fails the plan. That is
-    not tidiness: an empty set renders as `in {}`, which Cloudflare rejects as a
-    syntax error, and a bypass rule with no applications in it would be a Do Not
-    Inspect policy matching nothing while the dashboard shows it as configured.
+    Selecting a baseline whose parameter list is empty fails the plan: an empty
+    set renders as `in {}`, which Cloudflare rejects as a syntax error.
 
     Baseline policies occupy the precedence band below
     var.reserved_precedence_ceiling, so they evaluate before anything an account
@@ -461,8 +457,7 @@ variable "gateway_security_categories" {
     one fails the plan listing what Cloudflare actually offers.
 
     Security categories describe intent - a domain used to run malware, phish
-    credentials or exfiltrate data - rather than subject matter. They are the ones
-    worth blocking everywhere, because nothing legitimate is lost by it.
+    credentials or exfiltrate data - rather than subject matter.
 
     Whether a given name belongs here or in gateway_blocked_content_categories
     follows Cloudflare's own grouping in the dashboard. Cloudflare's category API
@@ -478,8 +473,7 @@ variable "gateway_blocked_content_categories" {
   description = <<-EOT
     Cloudflare content category names the baseline content rule blocks. Content
     categories describe subject matter rather than intent, so this is an
-    acceptable-use decision for the account rather than a security one, and it is
-    empty by default because there is no answer that suits every customer.
+    acceptable-use decision for the account, and empty by default.
   EOT
 }
 
@@ -494,13 +488,10 @@ variable "gateway_bypass_applications" {
     Bypassing an application means Gateway stops decrypting it, so nothing inside
     it is inspected, logged in detail or matched by a DLP profile from that point
     on. It is done for Microsoft 365 because certificate pinning and client-side
-    TLS behaviour break under inspection, not because the traffic is uninteresting
-    - a bypassed application is a channel data can leave through unexamined.
+    TLS behaviour break under inspection.
 
-    Keep the list to applications that genuinely cannot be inspected, and prefer
-    naming the application to naming its hostnames: Cloudflare maintains the
-    hostname list, and a hostname added by Microsoft next month is covered without
-    a pull request.
+    Prefer naming the application to naming its hostnames: Cloudflare maintains
+    the hostname list.
   EOT
 }
 
@@ -513,15 +504,10 @@ variable "gateway_bypass_application_types" {
     account's application catalogue at plan time; an unknown name fails the plan
     listing the types Cloudflare offers.
 
-    Cloudflare's "Do Not Inspect" type is the one this exists for. It collects
-    the hostnames Cloudflare knows break under decryption - pinned clients,
-    device management and update channels among them - and gains members without
-    a pull request here. That is also the cost: it is Cloudflare, not this
-    account, deciding what goes uninspected, so read the type's membership in the
-    dashboard before selecting it.
-
-    Everything gateway_bypass_applications says about the price of a bypass
-    applies here, at the scale of a whole type.
+    Cloudflare's "Do Not Inspect" type collects the hostnames Cloudflare knows
+    break under decryption - pinned clients, device management and update
+    channels among them - and gains members without a change here, so read its
+    membership in the dashboard before selecting it.
   EOT
 }
 
@@ -556,10 +542,9 @@ variable "gateway_dlp_profile_keys" {
   type        = list(string)
   default     = []
   description = <<-EOT
-    Keys into gateway_dlp_profiles that the baseline DLP rule blocks on. The
-    layer resolves each to the profile's UUID, so the account tree names what
-    the profile is rather than carrying an opaque ID. Combined with
-    gateway_dlp_profile_ids. An unknown key fails the plan.
+    Keys into gateway_dlp_profiles that the baseline DLP rule blocks on,
+    resolved to each profile's UUID. Combined with gateway_dlp_profile_ids. An
+    unknown key fails the plan.
   EOT
 }
 
@@ -749,9 +734,7 @@ variable "gateway_quarantine_file_types" {
     rather than delivering, for example ["exe", "zip", "rar"].
 
     Quarantine holds the download while it is detonated and scanned, so the user
-    waits. That is tolerable for executables and archives and unreasonable for
-    anything people fetch all day, which is why this is a short list rather than
-    a broad one.
+    waits. Keep the list to executables and archives.
 
     Cloudflare's sandbox accepts a fixed set of formats, and it is shorter than
     the set a policy can match on - "dll" and "scr" are both rejected.
@@ -777,10 +760,8 @@ variable "reserved_precedence_ceiling" {
     account tree policy asking for one fails the plan.
 
     Gateway evaluates a builder in ascending precedence and stops at the first
-    allow or block that matches, so "the platform rules come first" is not a
-    convention that can be documented and hoped for - it is a number, and without
-    a floor an account tree could put an allow in front of the baseline block and
-    nothing would report it.
+    allow or block that matches, so this keeps account rules from being
+    evaluated ahead of the baseline.
   EOT
 
   validation {
@@ -796,11 +777,9 @@ variable "restricted_actions" {
     Gateway actions this layer refuses to create. The plan fails naming the
     policy and the action.
 
-    Empty by default, because the action worth thinking hardest about - "off",
-    Do Not Inspect - is also the one a Microsoft 365 deployment cannot do without.
-    An account that has decided inspection is never to be turned off outside the
-    baseline sets ["off"] here, and the baseline bypass then has to be justified
-    as a change to this list rather than as a line in an account tree.
+    Empty by default: "off" (Do Not Inspect) is what a Microsoft 365 bypass
+    needs. Setting ["off"] refuses it in account policies and selected baseline
+    policies alike.
 
     "noscan" and "noisolate" are the other two candidates: both remove a control
     for traffic that would otherwise have had it.
@@ -830,9 +809,7 @@ variable "allow_dlp_payload_logging" {
     number, the private key - and it is then readable by everybody with Gateway
     log access, and retained on Cloudflare's terms rather than yours.
 
-    It is genuinely useful for tuning a profile that is firing too often, and it
-    is not something to leave on afterwards. Turning it on is a pull request that
-    says which investigation it is for; turning it off again is the next one.
+    Useful for tuning a profile that fires too often; turn it off afterwards.
   EOT
 }
 
@@ -843,10 +820,7 @@ variable "allow_disabling_dnssec_validation" {
     Permit a policy to set settings.insecure_disable_dnssec_validation.
 
     DNSSEC validation is what stops a forged answer being accepted for a signed
-    zone. Turning it off for a policy makes that policy's resolution
-    spoofable, and the usual reason somebody wants to is an internal zone that is
-    signed badly - which is a problem to fix at the zone rather than to work
-    around at the resolver.
+    zone. Turning it off for a policy makes that policy's resolution spoofable.
   EOT
 }
 
@@ -893,11 +867,6 @@ variable "default_block_notification" {
   description = <<-EOT
     The WARP client notification shown when a policy blocks something, applied to
     every block policy that sets no notification of its own.
-
-    Worth setting, and worth setting with a support URL. The alternative to
-    telling somebody why their request failed and where to ask about it is a
-    ticket that says "the internet is broken", and a user who concludes the
-    corporate network cannot be used for a legitimate task and finds another one.
   EOT
 }
 
@@ -1030,10 +999,8 @@ variable "gateway_inspection_certificate" {
     rejected at plan.
 
     Turning this on does nothing to users on its own - a CA is only presented
-    once inspection is on. That is what makes generating the certificate and
-    enabling tls_decrypt separate changes worth making separately: the root has
-    to reach every device on WARP in between, or inspection day is a certificate
-    error on every site.
+    once inspection is on. Enable tls_decrypt in a later change, once the root
+    has reached every device on WARP, or every site shows a certificate error.
 
     - `validity_period_days` - lifetime, 1 to 10,950 days, default 1,826 (five
       years). Only accepted at creation, so a change replaces the certificate -
@@ -1054,9 +1021,7 @@ variable "allow_antivirus_fail_closed" {
 
     "Could not scan" covers more than "found something": files over the scanner's
     size limit and scans that timed out are both unscanned, so an antivirus fault
-    reaches users as downloads failing estate-wide with no obvious cause. It is
-    the correct posture for some accounts and it should be chosen rather than
-    inherited.
+    reaches users as downloads failing estate-wide with no obvious cause.
   EOT
 }
 
@@ -1069,16 +1034,13 @@ variable "allow_uninspected_http_policies" {
     gateway_settings.tls_decrypt.enabled is false, or while gateway_settings is
     unmanaged.
 
-    Off by default because that pairing is the quietest failure Gateway has: the
-    rules are created, the dashboard lists them as active, and they are only ever
-    consulted for plaintext HTTP - so on an HTTPS estate they enforce nothing and
-    nothing reports it. The block page never appears, the logs stay empty, and
-    the control reads as working.
+    In that state the rules are created and listed as active in the dashboard,
+    but only consulted for plaintext HTTP - so on an HTTPS estate they enforce
+    nothing and nothing reports it.
 
     Set true only where the HTTP rules are deliberately plaintext-only, or during
     a staged rollout where the policy set is landed before inspection is turned
-    on. The second case is a temporary state, and the pull request that turns
-    inspection on is the one that puts this back to false.
+    on; set it back to false in the change that turns inspection on.
   EOT
 }
 

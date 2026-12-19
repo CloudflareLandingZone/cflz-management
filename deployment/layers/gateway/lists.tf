@@ -1,10 +1,5 @@
-# Zero Trust lists, one module instance per list.
-#
-# In this layer rather than a layer of their own because Gateway policies are
-# what read them: a policy names a list by key, the layer resolves the key to
-# the list's UUID, and the list and the policy that reads it change in one plan
-# under one approval. A separate layer would mean copying UUIDs between account
-# trees by hand.
+# Zero Trust lists, one module instance per list. Policies name a list by key
+# and the layer resolves it to the list's UUID.
 module "zerotrust_list" {
   source  = "CloudflareLandingZone/lz-zerotrust-list/cloudflare"
   version = "1.0.0"

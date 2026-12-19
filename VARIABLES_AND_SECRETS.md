@@ -10,13 +10,27 @@ it - token scopes, security trade-offs, rate limiting - see
 | # | What | Where it goes | How many |
 |---|---|---|---|
 | 1 | [Repository variables](#1-repository-variables) | Repo **Settings → Secrets and variables → Actions → Variables** | 3, plus 2 optional |
-| 2 | [Repository secrets](#2-repository-secrets) | Repo **Settings → Secrets and variables → Actions → Secrets** | 3 |
-| 3 | [Environments](#3-environments) | Repo **Settings → Environments** | 2 + one per layer, per account |
+| 2 | [Repository secrets](#2-repository-secrets), and the per-scope state keys | Repo **Settings → Secrets and variables → Actions → Secrets**; the state keys are environment secrets set by `bootstrap-state-backend.sh` | 1 to 3 |
+| 3 | [Environments](#3-environments) | Repo **Settings → Environments** | Per account folder and per environment folder: 1 plan + one per layer it runs. Plus 1 tags environment per account |
 | 4 | [`CLOUDFLARE_API_TOKEN`](#4-cloudflare_api_token---one-per-environment) | Environment secret, in **every** environment | 1 per environment |
-| 5 | [Layer secrets (`TF_VAR_*`)](#5-layer-secrets-tf_var_) | Environment secret, `<account>-plan` | Only for layers that use them |
+| 5 | [Layer secrets (`TF_VAR_*`)](#5-layer-secrets-tf_var_) | Environment secret, the plan environment of the scope the layer runs in | Only for layers that use them |
 
 `<account>` is a directory name under [deployment/accounts/](deployment/accounts/),
-e.g. `account_a`. `<layer>` is a directory name under
+e.g. `account_a`. `<env>` is an environment folder inside it, e.g. `prod`.
+
+An account tree has two levels, and each has its own environments, tokens and
+secrets. Layers whose tfvars sit in the account folder (the platform scope) use
+`<account>-plan` and `<account>-<layer>-apply`. Layers whose tfvars sit in an
+environment folder use `<account>-<env>-plan` and
+`<account>-<env>-<layer>-apply`. Everything below that says `<account>-plan` or
+`<account>-<layer>-apply` applies to both: for an environment folder, read
+`<account>-<env>` in place of `<account>`. An environment only needs the apply
+environments of the layers it has a `<layer>.tfvars` for. `<account>-tags-apply`
+is the exception: one per account, shared by every scope.
+
+`bootstrap-account-tokens.sh` creates the platform set by default, and a separate
+set named `terraform-<env>-...` with `TOKEN_ENVIRONMENT=<env>`, so dev and prod
+never share a credential. `<layer>` is a directory name under
 [deployment/layers/](deployment/layers/), e.g. `waf`.
 
 Nothing here goes in a `.tf` or `.tfvars` file.
@@ -29,8 +43,9 @@ Not secret. Shared by every account and layer.
 
 | Name | Example | What it is | Read by |
 |---|---|---|---|
-| `TF_BACKEND_BUCKET` | `yourorg-cloudflare-platform-tfstate` | R2 bucket that holds Terraform state | plan, apply, `state-forget`, `state-unlock` |
-| `TF_BACKEND_ENDPOINT` | `https://<state-account-id>.r2.cloudflarestorage.com` | S3-compatible endpoint for that bucket | plan, apply, `state-forget`, `state-unlock` |
+| `TF_BACKEND_BUCKET_PREFIX` | `yourorg-tfstate` | Name prefix of the state buckets, one per scope: `<prefix>-<account>-<scope>`, e.g. `yourorg-tfstate-account-a-prod`. **Set this or `TF_BACKEND_BUCKET`, never both** | plan, apply, drift, `state-forget`, `state-unlock` |
+| `TF_BACKEND_BUCKET` | `yourorg-cloudflare-platform-tfstate` | The alternative: one R2 bucket for every scope's state. Only for an account tree with a single scope - see [section 2](#2-repository-secrets) | plan, apply, drift, `state-forget`, `state-unlock` |
+| `TF_BACKEND_ENDPOINT` | `https://<state-account-id>.r2.cloudflarestorage.com` | S3-compatible endpoint of the account holding the state buckets | plan, apply, `state-forget`, `state-unlock` |
 | `MODULES_APP_ID` | `1234567` | Numeric App ID of the modules-reader GitHub App (not the client ID or slug). **Only for private module forks**; leave unset when modules come from the Registry | every workflow that runs `terraform init`: all but `secret-scanning.yml` |
 | `DRIFT_ISSUE_ASSIGNEES` | `oncall-engineer,platform-lead` | Optional. Comma-separated GitHub logins assigned to the drift issue when it opens. Each needs access to the repository. A service desk account goes here too | `drift-detection` |
 | `DRIFT_ISSUE_MENTION` | `@yourorg/platform-oncall` | Optional. A user or team mention written into the drift issue and every change comment | `drift-detection` |
@@ -45,9 +60,34 @@ Shared by every account and layer.
 
 | Name | What it is | Read by |
 |---|---|---|
-| `R2_ACCESS_KEY_ID` | R2 API token ID, **Object Read & Write on the state bucket only** | plan, apply, `state-forget`, `state-unlock` |
-| `R2_SECRET_ACCESS_KEY` | That token's secret | plan, apply, `state-forget`, `state-unlock` |
+| `R2_ACCESS_KEY_ID` | **Only with `TF_BACKEND_BUCKET`.** R2 API token ID, Object Read & Write on the shared state bucket only. With `TF_BACKEND_BUCKET_PREFIX` it is an environment secret instead, and must not exist here | plan, apply, `state-forget`, `state-unlock` |
+| `R2_SECRET_ACCESS_KEY` | That token's secret. Same rule | plan, apply, `state-forget`, `state-unlock` |
 | `MODULES_APP_PRIVATE_KEY` | The modules-reader App's private key - the whole `.pem`, header and footer lines included. **Only for private module forks** | every workflow that runs `terraform init`: all but `secret-scanning.yml` |
+
+**State keys, per scope (`TF_BACKEND_BUCKET_PREFIX`).** Each account folder and
+each environment folder has its own state bucket and its own R2 key pair, which
+can read and write that bucket only. The pair is an environment secret in the
+scope's plan environment and in each of its apply environments, under the same
+two names, so a `dev` job holds nothing that opens `prod`'s state.
+[`bootstrap-state-backend.sh`](.github/scripts/bootstrap-state-backend.sh)
+creates the buckets and keys and sets the secrets; nothing is set by hand. Every
+run fails while a repository- or organisation-level `R2_ACCESS_KEY_ID` or
+`R2_SECRET_ACCESS_KEY` exists alongside the prefix, because it would stand in
+for any environment missing its own.
+
+**State keys, shared (`TF_BACKEND_BUCKET`).** The R2 keys are repository secrets
+with read and write on the **whole** state bucket, so every plan and apply job -
+a `dev` one included - can read and overwrite every scope's state, `prod`'s too,
+and state holds secrets in plain text. Scopes are kept apart by state key, not
+by credential, and every run warns about it once the tree has more than one
+scope. To move off it, see
+[Moving to a state bucket per scope](.github/workflows/README.md#moving-to-a-state-bucket-per-scope).
+
+Never add a repository- or organisation-level `CLOUDFLARE_API_TOKEN`. It would
+reach every environment that has none of its own, and it would hide the missing
+token that `state-forget.yml` and `state-unlock.yml` use to recognise an
+environment nobody set up (see [section 4](#4-cloudflare_api_token---one-per-environment)).
+`bootstrap-environments.sh` refuses to run while a repository-level one exists.
 
 Neither `MODULES_APP_*` setting is needed by default: every layer sources its
 modules from the public Terraform Registry and `modules-auth`'s `repository` is
@@ -58,25 +98,36 @@ installed on those forks only. Setup steps:
 
 ## 3. Environments
 
-Per account, you need **one plan environment, one apply environment per layer,
-and one for the resource tags job** - two more than there are directories under
-`deployment/layers/`.
+Per account folder and per environment folder, you need **one plan environment
+and one apply environment per layer with a `<layer>.tfvars` in that folder**.
+Each account also needs **one `<account>-tags-apply`** for the resource tags
+job, shared by all its scopes.
 
 | Environment | Reviewers | Deployment branches | Created by |
 |---|---|---|---|
 | `<account>-plan` | none | any (manual plans run from feature branches) | **you, by hand** |
 | `<account>-<layer>-apply` | **required** | `main` only | [`bootstrap-environments.sh`](.github/scripts/bootstrap-environments.sh) |
+| `<account>-<env>-plan` | none | any | **you, by hand** - one per environment folder |
+| `<account>-<env>-<layer>-apply` | **required** | `main` only | [`bootstrap-environments.sh`](.github/scripts/bootstrap-environments.sh) |
 | `<account>-tags-apply` | none - it only tags what an approved apply just output | `main` only | [`bootstrap-environments.sh`](.github/scripts/bootstrap-environments.sh) |
 
 ```bash
-# Creates every <account>-<layer>-apply environment found in the tree, gated and
-# main-only, plus <account>-tags-apply, main-only with no reviewers
+# Creates an apply environment for every <layer>.tfvars found in the tree, gated
+# and main-only, plus <account>-tags-apply, main-only with no reviewers.
+# ONLY_SCOPE=<env> limits it to one environment folder, e.g. to give dev its own
+# reviewers; ONLY_SCOPE=platform to the account folders.
 REVIEWER_TEAMS="cf-admins" bash .github/scripts/bootstrap-environments.sh
+ONLY_SCOPE=dev REVIEWER_TEAMS="developers" bash .github/scripts/bootstrap-environments.sh
 ```
 
-Re-run it whenever you add a layer or an account. `state-forget.yml` and
-`state-unlock.yml` run inside the `<account>-<layer>-apply` environments for
-their reviewer gate only - they need nothing extra.
+Re-run it whenever you add a layer, an account or an environment folder, or a
+`<layer>.tfvars` lands in a folder that had none. It refuses to run while a
+platform-only layer's tfvars sits in an environment folder, or a single-folder
+layer's sits in two folders of one account (see `scope.tf` in
+`deployment/README.md`). `state-forget.yml` and `state-unlock.yml` run inside the scope's
+`<account>-<layer>-apply` or `<account>-<env>-<layer>-apply` environment for its
+reviewer gate. They read only whether it holds a `CLOUDFLARE_API_TOKEN`, never
+the token itself - see [section 4](#4-cloudflare_api_token---one-per-environment).
 
 ## 4. `CLOUDFLARE_API_TOKEN` - one per environment
 
@@ -84,10 +135,34 @@ Every environment holds its **own** `CLOUDFLARE_API_TOKEN`, scoped to one accoun
 and one layer. Never reuse one token across two environments - that undoes the
 layer split.
 
+Scoped to one account means the **whole** account. A token made for an
+environment folder is a separate credential, not a narrower one: `prod`'s `dns`
+token can edit a `dev` zone, and its `workers` token a `dev` Worker. What keeps
+environments apart is which GitHub Environment holds each token and who must
+approve its apply. Zone-scoped grants can be narrowed by hand to an
+environment's zones once they exist. State is the exception when
+`TF_BACKEND_BUCKET_PREFIX` is set: each scope's R2 keys open that scope's bucket
+only. See [section 2](#2-repository-secrets).
+
+Set the token in **every** apply environment `bootstrap-environments.sh`
+creates, whatever `ONLY_SCOPE` it ran with. `state-forget.yml` and
+`state-unlock.yml` refuse an apply environment that holds no
+`CLOUDFLARE_API_TOKEN`: GitHub creates a missing environment on first use, with
+no reviewers, and the token is how they tell a bootstrapped one from that. The
+script ends by listing the environments it covered that still lack one.
+
 [`bootstrap-account-tokens.sh`](.github/scripts/bootstrap-account-tokens.sh)
 creates most of them as account-owned tokens and writes them to a CSV. The
 **Bootstrap token** column shows which CSV row goes in which environment. Delete
 the CSV once they are all uploaded.
+
+The table shows the platform set. For an environment folder, run the script
+with `TOKEN_ENVIRONMENT=<env>`: the same tokens are named `terraform-<env>-...`
+(`terraform-prod-dns-apply` goes in `<account>-prod-dns-apply`), and the
+platform-only layers' tokens and the tags token are left out. Add
+`TOKEN_ACCOUNT=<account>` to create only the tokens for layers that folder
+holds a `<layer>.tfvars` for; the script then prints the exact environment for
+each.
 
 | Environment | Layer | Bootstrap token | Minimum scope |
 |---|---|---|---|
@@ -147,12 +222,16 @@ difference matters.
 Only eight layers take a secret besides their token. Each is a JSON object keyed
 the same way as the matching map in that layer's `.tfvars`.
 
-These go in the **`<account>-plan`** environment, not the apply one. The plan
-step is what reads `TF_VAR_*`; apply runs the saved plan and never re-reads them.
+These go in the **plan environment of the scope the layer runs in** -
+`<account>-plan`, or `<account>-<env>-plan` for a layer in an environment
+folder - not the apply one. The plan step is what reads `TF_VAR_*`; apply runs
+the saved plan and never re-reads them. A layer that runs in more than one
+scope, such as `notifications` at platform and in `prod`, needs its secret in
+each scope's plan environment, with that scope's values.
 
 | Secret name | Layer | Keyed like | Wired into the pipeline? | Example value |
 |---|---|---|---|---|
-| `TF_VAR_IDENTITY_PROVIDER_SECRETS` | `zerotrust` | `identity_providers` | Yes, on every plan - **must be set**; `{}` only with no OAuth-type provider | `{"entra_id":"<client secret>"}` |
+| `TF_VAR_IDENTITY_PROVIDER_SECRETS` | `zerotrust` | `identity_providers` | Yes, on every `zerotrust` plan - **must be set**; `{}` only with no OAuth-type provider | `{"entra_id":"<client secret>"}` |
 | `TF_VAR_CUSTOM_CERTIFICATES` | `certificates` | `certificate_key` references in `custom_certificates` | Yes, only when set | `{"www_2027":{"certificate":"-----BEGIN CERTIFICATE-----\n...","private_key":"-----BEGIN PRIVATE KEY-----\n..."}}` |
 | `TF_VAR_DEVICE_POSTURE_INTEGRATION_SECRETS` | `device_posture` | `device_posture_integrations` | Yes, only when set | `{"intune":{"client_secret":"<client secret>"}}` |
 | `TF_VAR_LOGPUSH_DESTINATION_SECRETS` | `logpush` | `logpush_jobs` | Yes, only when set | `{"audit_archive":"r2://<bucket>/audit/{DATE}?account-id=<id>&access-key-id=<key id>&secret-access-key=<secret>"}` |
@@ -168,8 +247,8 @@ Notes:
 - **Only set what you use** - except the `zerotrust` one. An empty
   `logpush_jobs`, `device_posture_integrations` or `wan_ipsec_tunnels` needs no
   secret. The plan fails for a secret keyed to something that is not declared.
-- **zerotrust:** the pipeline exports `TF_VAR_IDENTITY_PROVIDER_SECRETS` on
-  every plan, set or not. Unset, it reaches Terraform as an empty string and the
+- **zerotrust:** platform-only, so this lives in `<account>-plan` only. The
+  pipeline exports `TF_VAR_IDENTITY_PROVIDER_SECRETS` on every `zerotrust` plan, set or not. Unset, it reaches Terraform as an empty string and the
   `zerotrust` plan fails with `Missing expression`. `{}` is valid only on an
   account that declares no OAuth-type identity provider: every `azureAD`, `oidc`,
   `okta`, `google` and similar provider needs its secret here, or the plan fails.
@@ -243,7 +322,7 @@ gh secret set TF_VAR_LOGPUSH_DESTINATION_SECRETS --repo <owner/repo> --env <acco
 gh secret set MODULES_APP_PRIVATE_KEY --repo <owner/repo> < app.pem
 
 # Repository variable
-gh variable set TF_BACKEND_BUCKET --repo <owner/repo> --body "yourorg-cloudflare-platform-tfstate"
+gh variable set TF_BACKEND_BUCKET_PREFIX --repo <owner/repo> --body "yourorg-tfstate"
 ```
 
 ```powershell
@@ -260,16 +339,27 @@ They are **not** stored in GitHub.
 |---|---|---|---|
 | `bootstrap-account-tokens.sh` | `CLOUDFLARE_ACCOUNT_ID` | yes (prompts) | Target account ID |
 | | `CLOUDFLARE_USER_TOKEN` | yes (prompts) | User API token with `Account API Tokens:Edit`. Delete it afterwards. |
-| | `CSV_OUTPUT_PATH` | no (prompts) | Where to write the token CSV |
+| | `CSV_OUTPUT_PATH` | no (prompts) | Where to write the token CSV. Default name includes the environment. Refuses to overwrite a non-empty file |
 | | `ONLY_TOKEN` | no | Create one token only, e.g. `terraform-waf-apply` |
+| | `TOKEN_ENVIRONMENT` | no | Environment folder name, e.g. `prod`. Creates that environment's `terraform-<env>-...` set instead of the platform set. Must exist as a folder in some account |
+| | `TOKEN_ACCOUNT` | no | Account folder name. Only creates tokens for layers with a `<layer>.tfvars` in that folder (or its `TOKEN_ENVIRONMENT` subfolder) |
 | | `DRY_RUN` | no | `1` = print payloads, create nothing |
 | `bootstrap-environments.sh` | `REVIEWER_TEAMS` or `REVIEWER_USERS` | one of them, unless `ONLY_LAYER=tags` | Space-separated team slugs or usernames |
 | | `PREVENT_SELF_REVIEW` | no (default `true`) | Needs a second reviewer to be workable |
 | | `WAIT_TIMER` | no (default `0`) | Minutes before approval is offered |
 | | `DEPLOY_BRANCH` | no (default `main`) | Only branch allowed to apply |
+| | `ONLY_SCOPE` | no | `platform`, or one environment folder name, e.g. `dev`. Run once per scope to give each its own reviewers |
 | | `ONLY_LAYER` | no | Create environments for one layer only, or `tags` for the tags environment |
 | | `REPO` | no | `owner/name`, defaults to the origin remote |
 | | `DRY_RUN` | no | `1` = print changes, touch nothing |
+| `bootstrap-state-backend.sh` | `TF_BACKEND_BUCKET_PREFIX` | yes, unless the repository variable is set | Name prefix of the per-scope state buckets |
+| | `TF_BACKEND_ENDPOINT` | yes, unless the repository variable is set | The state account's R2 endpoint. The account ID is read from it |
+| | `CLOUDFLARE_USER_TOKEN` | yes (prompts) | API token on the state account with `Account API Tokens:Edit` and `Workers R2 Storage:Edit`. Delete it afterwards |
+| | `ONLY_ACCOUNT`, `ONLY_SCOPE` | no | One account folder; `platform` or one environment folder name |
+| | `ROTATE` | no | `1` = roll the keys of a scope that already has them and set them again in all its environments. Needed after adding an environment to the scope |
+| | `R2_JURISDICTION`, `R2_LOCATION_HINT` | no | Jurisdiction (`default`, `eu`, `fedramp`) and location hint for new buckets |
+| | `REPO` | no | `owner/name`, defaults to the origin remote |
+| | `DRY_RUN` | no | `1` = list buckets and environments, touch nothing |
 
 ## Not a GitHub setting
 
@@ -282,8 +372,11 @@ every layer reads it from there.
 | Error in the run                                                                             | Fix                                                                                            |
 | ----------------------------------------------------------------------------------------------| ------------------------------------------------------------------------------------------------|
 | `missing secret CLOUDFLARE_API_TOKEN (environment '<name>')`                                 | Add the token to that environment ([section 4](#4-cloudflare_api_token---one-per-environment)) |
-| `missing secret R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`                                   | Repository secrets ([section 2](#2-repository-secrets))                                        |
-| `missing variable TF_BACKEND_BUCKET` / `TF_BACKEND_ENDPOINT`                                 | Repository variables ([section 1](#1-repository-variables))                                    |
+| `missing secret R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY`                                   | With `TF_BACKEND_BUCKET_PREFIX`: the named environment has no state keys. Run `bootstrap-state-backend.sh` with `ROTATE=1` for that scope. With `TF_BACKEND_BUCKET`: repository secrets ([section 2](#2-repository-secrets)) |
+| `missing variable TF_BACKEND_BUCKET_PREFIX ... or TF_BACKEND_BUCKET` / `TF_BACKEND_ENDPOINT` | Repository variables ([section 1](#1-repository-variables))                                    |
+| `both TF_BACKEND_BUCKET and TF_BACKEND_BUCKET_PREFIX are set`                                | Delete one. The prefix is the per-scope layout                                                 |
+| `TF_BACKEND_BUCKET_PREFIX is set, but R2_ACCESS_KEY_ID ... exists as a repository or organisation secret` | Delete the repository-level R2 secrets ([section 2](#2-repository-secrets))       |
+| `403` / `AccessDenied` from `terraform init`                                                 | The environment's R2 keys are for another bucket, or the bucket does not exist. Re-run `bootstrap-state-backend.sh` with `ROTATE=1` for that scope |
 | `variable MODULES_APP_ID is not numeric`                                                     | Use the App ID, not the client ID or slug                                                      |
 | `MODULES_APP_PRIVATE_KEY has no -----BEGIN ... PRIVATE KEY----- line` or `is 1 line(s) long` | Re-set the secret by piping the whole `.pem` in                                                |
 | `Malformed API token` / `contains whitespace`                                                | Re-set the token by piping it in, from the token's own reveal view                             |

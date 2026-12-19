@@ -46,7 +46,7 @@ variable "device_settings" {
     The four switches are required because provider 5.23 cannot import this
     object: the first apply writes it from this file alone, and a switch left
     out would be written as unset. Copy each from the dashboard before the
-    first apply. See modules/device_profiles/variables.tf.
+    first apply. See the lz-device-profiles module's variables.
   EOT
 
   type = object({
@@ -326,9 +326,8 @@ variable "baseline_split_tunnel_excludes" {
     Entries prepended to every exclude-mode split tunnel whose
     include_baseline is not false. A profile's exclude list replaces
     Cloudflare's default one, so without this a profile that adds one exclusion
-    silently stops excluding local networks, and printers, NAS boxes and
-    hotel-room captive portals start going through Cloudflare. An entry the
-    profile also lists is not repeated. Set in defaults.auto.tfvars.
+    stops excluding local networks. An entry the profile also lists is not
+    repeated. Set in defaults.auto.tfvars.
   EOT
 }
 
@@ -343,7 +342,7 @@ variable "baseline_fallback_domains" {
 
 variable "allowed_device_service_modes" {
   type        = list(string)
-  description = "Client modes a profile may use. Every mode except warp removes some traffic from Gateway: 1dot1 leaves only DNS policies, warp_tunnel_only only network and HTTP, proxy only what is pointed at the proxy, and posture_only everything. Set in defaults.auto.tfvars; widen it per platform on a pull request that says which profile needs what."
+  description = "Client modes a profile may use. Every mode except warp removes some traffic from Gateway: 1dot1 leaves only DNS policies, warp_tunnel_only only network and HTTP, proxy only what is pointed at the proxy, and posture_only everything. Set in defaults.auto.tfvars."
 
   validation {
     condition     = alltrue([for mode in var.allowed_device_service_modes : contains(["warp", "1dot1", "warp_tunnel_only", "proxy", "posture_only"], mode)])

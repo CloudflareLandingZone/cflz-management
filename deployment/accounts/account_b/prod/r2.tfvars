@@ -8,8 +8,7 @@
 # See accounts/account_a/prod/r2.tfvars for the fuller worked example.
 
 r2_buckets = {
-  # Cache bucket, pinned to Western Europe and emptied weekly. Everything in it
-  # is regenerable, which is why an empty prefix on the expiry rule is deliberate here.
+  # Cache bucket, placed in Western Europe. Everything in it is regenerable.
   render_cache = {
     name     = "account-b-render-cache"
     location = "weur"

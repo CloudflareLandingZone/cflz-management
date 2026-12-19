@@ -1,5 +1,5 @@
 output "r2_buckets" {
-  description = "Per-bucket identifiers and endpoints, keyed by bucket key. `public_r2_dev_domain` is non-null only where anonymous public access is switched on, so an empty value across the board is the expected reading."
+  description = "Per-bucket identifiers and endpoints, keyed by bucket key. `public_r2_dev_domain` is null unless anonymous public access is switched on."
   value = {
     for key, bucket in module.r2_buckets : key => {
       name                 = bucket.bucket_name

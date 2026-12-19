@@ -4,7 +4,6 @@ module "wan" {
   source  = "CloudflareLandingZone/lz-wan/cloudflare"
   version = "1.0.0"
 
-  # Cloudflare WAN is account-scoped. No zone is involved, so this layer resolves nothing by name and makes no API call at plan time.
   account_id = var.cloudflare_account_id
 
   gre_tunnels   = local.gre_tunnels

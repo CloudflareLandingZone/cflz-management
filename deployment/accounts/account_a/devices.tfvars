@@ -49,7 +49,7 @@ device_default_profile = {
     ]
   }
 
-  # Captive Portal time in seconds; giving time to login to it on public wifi.
+  # Seconds allowed for a captive portal login, e.g. on public wifi.
   captive_portal = 180
   support_url    = "https://help.example.com/cloudflare-one"
 }

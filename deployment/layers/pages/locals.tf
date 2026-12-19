@@ -1,5 +1,5 @@
 # Applies the platform baseline, resolves zone keys to IDs, and derives the
-# preflight assertions, so that pages.tf reads as a plain module call.
+# preflight assertions.
 
 locals {
   # Only zones a custom domain actually targets are looked up, so a deployment

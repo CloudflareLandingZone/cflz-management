@@ -1,7 +1,4 @@
 locals {
-  # Layer defaults resolved here rather than in the module, so the module stays
-  # a plain mapping onto the provider and the platform baseline lives in one
-  # file the operator can read (defaults.auto.tfvars).
   gateways = {
     for key, gateway in var.ai_gateways : key => merge(gateway, {
       authentication = coalesce(gateway.authentication, var.default_authentication)
@@ -13,10 +10,8 @@ locals {
     })
   }
 
-  # Derived assertions, consumed by preflight.tf. Rules about one gateway -
-  # its routing graphs, what needs authentication - are the module's, so they
-  # hold for any consumer of it. What is left here is across gateways, or this
-  # platform's policy, which a different deployment may set differently.
+  # Derived assertions, consumed by preflight.tf. Per-gateway rules are
+  # validated in the module; these span gateways or are platform policy.
 
   duplicate_gateway_ids = sort([
     for id, claimants in {

@@ -1,10 +1,9 @@
 # Layer certificates - edge and origin TLS certificates: Universal SSL, Total
 # TLS, Advanced Certificate Manager packs, custom certificates and Origin CA.
 #
-# The zone inventory and the account ID are declared with the same shape and the
-# same text as in layers/zones, because accounts/<account>/zones.tfvars and
-# account.tfvars are passed to both and Terraform rejects a var file containing a
-# variable the root module does not declare. See .github/scripts/tf-varfiles.sh.
+# The zone inventory and the account ID are declared with the same shape as in
+# layers/zones: .github/scripts/tf-varfiles.sh passes zones.tfvars and
+# account.tfvars only to a layer that declares every variable they assign.
 
 variable "cloudflare_account_id" {
   type        = string
@@ -22,19 +21,17 @@ variable "cloudflare_account_id" {
 
 variable "zones" {
   description = <<-EOT
-    Zone inventory: the logical key => domain name mapping for this account,
-    from accounts/<account>/zones.tfvars. Shared verbatim with every layer that
-    resolves a zone key to a zone ID.
+    Zone inventory: the logical key => domain name mapping, from zones.tfvars
+    in the same folder as this layer's tfvars. Shared verbatim with every layer
+    that resolves a zone key to a zone ID.
 
     This layer reads `domain_name` and nothing else. The zone's plan and setup
     type are read from Cloudflare instead, because the gates here depend on what
     the zone is actually entitled to.
 
     - `domain_name` - The apex domain (e.g. example.com).
-    - `zone_tier`   - (Optional) Declared only so this file remains passable to
-                      this layer; a var file carrying an attribute the root
-                      module does not accept is rejected outright. Nothing here
-                      reads it.
+    - `zone_tier`   - (Optional) Unused here; the shared zones.tfvars sets it
+                      for the layers that gate on it.
   EOT
   type = map(object({
     domain_name = string
@@ -151,9 +148,8 @@ variable "certificates" {
   }))
   default = {}
 
-  # Checked here as well as in the module, because this is the committed file a
-  # private key would be pasted into, and the operator should see it against
-  # their own input rather than a module address.
+  # Also checked in the module; here the error points at the operator's own
+  # input rather than a module address.
   validation {
     condition = alltrue(flatten([
       for zone in var.certificates : [
@@ -178,9 +174,9 @@ variable "custom_certificates" {
 
     THIS VARIABLE IS NEVER SET FROM A FILE. It arrives from the pipeline as
     TF_VAR_custom_certificates, mapped in _terraform-run.yml from the
-    <account>-plan environment's TF_VAR_CUSTOM_CERTIFICATES secret - the plan
-    environment, not the apply one, because apply runs a saved plan file and
-    never re-reads TF_VAR_:
+    TF_VAR_CUSTOM_CERTIFICATES secret of the folder's plan environment
+    (<account>-plan or <account>-<env>-plan) - the plan environment, not the
+    apply one, because apply runs a saved plan file and never re-reads TF_VAR_:
 
       TF_VAR_custom_certificates={"www_2027":{"certificate":"-----BEGIN CERTIFICATE-----\n...","private_key":"-----BEGIN PRIVATE KEY-----\n..."}}
 
@@ -248,9 +244,7 @@ variable "default_origin_ca_validity_days" {
     `requested_validity`. Cloudflare's own default is 5475 (15 years).
 
     365 keeps a leaked origin key useful for a year rather than fifteen, at the
-    cost of a yearly rotation, which Cloudflare sends no reminder for. Raise it
-    in defaults.auto.tfvars, on a pull request that says why, where nobody would
-    do that rotation.
+    cost of a yearly rotation, which Cloudflare sends no reminder for.
   EOT
 
   validation {

@@ -29,7 +29,6 @@ notification_webhooks = {
 
 notification_policies = {
   # Certificate issuance and renewal problems on the zones that serve traffic.
-  # A Universal SSL failure is an outage that starts weeks before anyone notices.
   universal_ssl = {
     name             = "Universal SSL events (prod)"
     alert_type       = "universal_ssl_event_type"

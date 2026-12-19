@@ -5,7 +5,7 @@
 
 zones = {
   primary = {
-    domain_name = "example.net"
+    domain_name = "yourorg-test.example"
     zone_tier   = "business"
   }
 }

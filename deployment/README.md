@@ -32,36 +32,50 @@ deployment/
 │   ├── zerotrust/                     # own state: Zero Trust organisation, IdPs, Access groups, policies, applications, service tokens
 │   └── zones/                         # own state: zones, TLS posture, settings, bot management
 └── accounts/                          # config, one tree per Cloudflare account
-    ├── account_a/
-    │   ├── account.tfvars             # account id       -> every layer
+    ├── account_a/                     # PLATFORM: the account itself, one state per layer
+    │   ├── account.tfvars             # account id       -> every layer, every environment below
     │   ├── account_governance.tfvars  # dashboard access -> account_governance
-    │   ├── ai_gateway.tfvars          # LLM proxies      -> ai_gateway
-    │   ├── bulk_redirects.tfvars      # URL redirects    -> bulk_redirects
-    │   ├── certificates.tfvars        # edge/origin TLS  -> certificates
-    │   ├── d1.tfvars                  # D1 inventory     -> d1, workers
     │   ├── device_posture.tfvars      # posture checks   -> device_posture
     │   ├── devices.tfvars             # device profiles  -> devices
-    │   ├── dns.tfvars                 # DNS records      -> dns
     │   ├── gateway.tfvars             # egress filtering -> gateway
     │   ├── lists.tfvars               # shared lists     -> lists
-    │   ├── load_balancing.tfvars      # load balancers   -> load_balancing
-    │   ├── logpush.tfvars             # log streams      -> logpush
-    │   ├── notifications.tfvars       # alerting         -> notifications
-    │   ├── origin_pulls.tfvars        # origin mTLS      -> origin_pulls
-    │   ├── pages.tfvars               # Jamstack sites   -> pages
-    │   ├── r2.tfvars                  # object storage   -> r2
-    │   ├── rules.tfvars               # traffic rules    -> rules
-    │   ├── tags.tfvars                # resource tags    -> zones, zerotrust, r2, workers, d1
-    │   ├── tunnels.tfvars             # Cloudflare Tunnel -> tunnels
-    │   ├── turnstile.tfvars           # Turnstile widgets -> turnstile
-    │   ├── waf.tfvars                 # firewall rules   -> waf
+    │   ├── logpush.tfvars             # account log streams -> logpush
+    │   ├── notifications.tfvars       # account-wide alerting -> notifications
+    │   ├── tags.tfvars                # resource tags    -> zerotrust
     │   ├── wan.tfvars                 # site tunnels     -> wan
-    │   ├── workers.tfvars             # edge compute, KV, queues -> workers
     │   ├── zerotrust.tfvars           # Access posture   -> zerotrust
-    │   ├── zone_config.tfvars         # zone settings    -> zones
-    │   └── zones.tfvars               # zone inventory   -> zones, bulk_redirects, certificates, dns, waf, lb, logpush, notifications, origin_pulls, pages, r2, rules, tunnels, workers
+    │   ├── prod/                      # WORKLOADS: one environment, its own state per layer
+    │   │   ├── ai_gateway.tfvars      # LLM proxies      -> ai_gateway
+    │   │   ├── bulk_redirects.tfvars  # URL redirects    -> bulk_redirects
+    │   │   ├── certificates.tfvars    # edge/origin TLS  -> certificates
+    │   │   ├── d1.tfvars              # D1 inventory     -> d1, workers
+    │   │   ├── dns.tfvars             # DNS records      -> dns
+    │   │   ├── load_balancing.tfvars  # load balancers   -> load_balancing
+    │   │   ├── notifications.tfvars   # alerts on prod zones -> notifications
+    │   │   ├── origin_pulls.tfvars    # origin mTLS      -> origin_pulls
+    │   │   ├── pages.tfvars           # Jamstack sites   -> pages
+    │   │   ├── r2.tfvars              # object storage   -> r2
+    │   │   ├── rules.tfvars           # traffic rules    -> rules
+    │   │   ├── tags.tfvars            # resource tags    -> zones, r2, workers, d1
+    │   │   ├── tunnels.tfvars         # Cloudflare Tunnel -> tunnels
+    │   │   ├── turnstile.tfvars       # Turnstile widgets -> turnstile
+    │   │   ├── waf.tfvars             # firewall rules   -> waf
+    │   │   ├── workers.tfvars         # edge compute, KV, queues -> workers
+    │   │   ├── zone_config.tfvars     # zone settings    -> zones
+    │   │   └── zones.tfvars           # zone inventory   -> zones, and every layer in prod/ that declares `zones`
+    │   ├── dev/                       # another environment: only the layers it needs
+    │   │   ├── dns.tfvars
+    │   │   ├── tags.tfvars
+    │   │   └── zones.tfvars
+    │   └── test/
+    │       ├── dns.tfvars
+    │       ├── tags.tfvars
+    │       ├── waf.tfvars
+    │       └── zones.tfvars
     └── account_b/
-        └── ...
+        ├── ...                        # platform files
+        └── prod/
+            └── ...
 ```
 
 Each layer is a root module with its own state file, holding `terraform.tf`, `providers.tf`, `variables.tf`, `locals*.tf`, one `<subject>.tf`, `preflight.tf`, `outputs.tf` and its own `defaults.auto.tfvars` where platform baselines apply. Where they apply, a layer also carries `zone_lookup.tf` (or another `*_lookup.tf`) for the names it resolves through the API, `tags.tf` for [resource tags](../.github/workflows/README.md#resource-tags), `tier.tf` for a declared apply tier, and `imports.tf` for adopting what already exists at Cloudflare. `zerotrust` also has a `modules/schema` directory, a local child module that holds the Access rule set type once, and a `tests/` directory of offline `terraform test` files; see [CONTRIBUTING.md](../CONTRIBUTING.md#module-conventions).
@@ -70,9 +84,55 @@ Every `module` block sources a released module from the Terraform Registry, `Clo
 
 Layers are named after the Cloudflare product they manage, with no artificial numeric prefixes in directory names. Instead, execution ordering is determined by real infrastructure dependencies and enforced through a sequential multi-tier pipeline model.
 
+## Platform and environments
+
+An account tree has two levels, and the folder a file sits in decides which one it belongs to.
+
+| Level | Folder | Holds | State key | GitHub Environments |
+|---|---|---|---|---|
+| Platform | `accounts/<account>/` | What the account has one of: who can sign in, Zero Trust, Gateway, device settings, WAN, shared lists, account log streams, account-wide alerts | `<account>/<layer>.tfstate` | `<account>-plan`, `<account>-<layer>-apply` |
+| Environment | `accounts/<account>/<env>/` | The workloads of one environment: its zones and everything attached to them, plus its own Workers, buckets, databases and tunnels | `<account>/<env>/<layer>.tfstate` | `<account>-<env>-plan`, `<account>-<env>-<layer>-apply` |
+
+Every subfolder of an account is an environment. `prod`, `dev` and `test` are examples: to add one, create the folder and put tfvars in it. The name is lowercase letters, digits and underscores, because it ends up in state keys and GitHub Environment names; `platform` and `all` are reserved.
+
+**A layer runs in a folder only if that folder holds its `<layer>.tfvars`.** `accounts/account_a/prod/waf.tfvars` means the `waf` layer runs for prod, with prod's state. No file, no run, no state. So the file listing of a folder is the list of what it deploys. Shared inventory files (`zones.tfvars`, `d1.tfvars`, `tags.tfvars`, `zone_config.tfvars`) are still routed to layers by the variables they assign, but they do not switch a layer on by themselves, apart from `zones.tfvars`, which is the `zones` layer's own file.
+
+**Each environment is isolated.** It has its own state per layer, its own plan and apply environments (so its own reviewers, tokens and `TF_VAR_` secrets) and its own tfvars. A run with `environment=dev` reads `dev/` and nothing from `prod/`, so somebody working on dev cannot plan a change to prod, and a dev apply does not wait on prod's approvers.
+
+**An environment inherits `account.tfvars` and nothing else.** It is the same Cloudflare account, so the account ID comes from the account folder; an `account.tfvars` inside an environment folder fails the run. Every other file is read only from the folder the layer runs in. Logical keys are local to a folder too: `primary` in `prod/zones.tfvars` and `primary` in `dev/zones.tfvars` are different zones.
+
+**Platform-only layers.** `account_governance`, `gateway`, `devices`, `device_posture`, `zerotrust` and `wan` manage things an account has exactly one of, so each carries a `scope.tf` holding `locals { deployment_scope = "platform" }`. Their tfvars in an environment folder fails `tf-matrix.sh`, and with it every plan, apply and CI run, because two states would each try to own the same object. Every other layer can run at either level:
+
+- `lists`, `logpush`, `notifications`, `tunnels` and `waf` have an account-level use (a blocklist every environment's WAF reads by name, the audit log stream, incident alerts, a private-network tunnel, the account-level WAF) and an environment-level one (a list only prod uses, a zone's HTTP request logs, alerts filtered to prod's zones, a tunnel publishing a prod hostname, zone WAF policies).
+- A layer at platform level in a folder with no `zones.tfvars` is given an empty zone inventory, so anything there that names a `zone_key` fails its preflight. Config about a zone belongs in the environment that owns the zone.
+- **Single-folder layers.** `bulk_redirects` owns the account's one `http_request_redirect` ruleset but needs the zones of the folder it runs in, so it can't be platform-only. Its `scope.tf` holds `locals { deployment_scope = "single" }` instead: its tfvars may sit in any one folder of an account, the account folder or an environment, and in two folders fails `tf-matrix.sh` like a misplaced platform-only file. Two states holding the same entry point would overwrite each other's rules on alternate applies, with no error from either.
+- The account-level WAF in `waf` (`account_waf_enabled`) and a tunnel virtual network with `is_default_network = true` are one object per account inside a layer that otherwise runs anywhere. Keep each in one folder per account. Only `ci.yml`'s config guard checks it; a plan or apply does not.
+
+**What is not isolated.** Environments share one Cloudflare account, so account-scoped names are shared: two environments cannot both create a Worker, R2 bucket, list, tunnel or Pages project of the same name, and the account-wide singletons above are set in one folder only. Prefix or suffix account-scoped names with the environment. Tokens are per environment but account-scoped permissions reach the whole account: prod's `workers` token can edit dev's Workers. Zone-scoped tokens can be narrowed to an environment's zones by hand once they exist. State is isolated only when `TF_BACKEND_BUCKET_PREFIX` is set: each scope then has its own state bucket and its own R2 keys, held as secrets of that scope's GitHub Environments. With one shared bucket (`TF_BACKEND_BUCKET`) and repository-level keys, any job, a dev plan included, can read prod's state and the secrets it holds. See [A state bucket per scope](../.github/workflows/README.md#a-state-bucket-per-scope).
+
+Apply one environment at a time (`environment=dev`, then `environment=prod`). With `environment=all` a failed or declined dev plan or apply fails the whole tier, and prod and every later tier stop with it.
+
+**Accounts with no environment folders.** Environment folders are optional. An account with every file in the account folder is a single platform scope with the same state keys as before environments existed (`<account>/<layer>.tfstate`), so nothing has to move.
+
+> **Breaking change for existing accounts.** A layer used to run for every account, whether or not the account had a `<layer>.tfvars`. It now runs only where that file exists. A layer an account deployed from its `defaults.auto.tfvars` alone, or only from shared files such as `zones.tfvars` and `tags.tfvars`, stops being planned after the upgrade, and what its state holds stays at Cloudflare, unmanaged. Before upgrading, list the account's state objects in the bucket and add a `<layer>.tfvars` for every one that has none. A file holding only comments is enough to keep the layer running.
+
+### Moving a layer into an environment
+
+Moving `waf.tfvars` from the account folder into `prod/` changes its state key from `<account>/waf.tfstate` to `<account>/prod/waf.tfstate`. The pipeline does not move state: the next prod plan would start from an empty state and propose creating everything again, and the old state would be left behind with nothing planning it.
+
+1. Open one pull request that moves the tfvars into the environment folder, with the `zones.tfvars` entries (and any `tags.tfvars` or `d1.tfvars` entries) the layer references. Keep every logical key as it was: a renamed key is a new resource address, and the plan destroys and recreates it.
+2. Create the `<account>-<env>-plan` and `<account>-<env>-<layer>-apply` environments and their tokens. `bootstrap-environments.sh` reads the working tree, so run it from the pull request's branch.
+3. Check nothing is using the old key: no plan, apply or drift run in progress for the layer, and no `<account>/<layer>.tfstate.tflock` object in the bucket. Do not apply the layer again until the move is merged.
+4. Copy the state object in the R2 bucket from `<account>/<layer>.tfstate` to `<account>/<env>/<layer>.tfstate`, with any S3 client or the dashboard. Copy the `.tfstate` object only, never a `.tflock`. With a state bucket per scope the destination is the environment's own bucket (`<prefix>-<account>-<env>`), under the same key, and the copy needs an R2 key of your own that reaches both buckets: no pipeline key does.
+5. Merge, then run Terraform Plan with `environment=<env>` and `layer=<layer>`. It must show no changes. Only then delete the old state object.
+
+To split one state across two environments (prod zones and dev zones that were in one `zones.tfvars`), copy the state to both keys before merging. Each copy then holds addresses that belong to the other environment, and its plan proposes destroying them. Before any apply, run Terraform State Forget on each copy to drop those addresses, and plan both to confirm no changes. Do the same for every layer whose keys are split.
+
+**Removing a layer from a folder.** Deleting `<layer>.tfvars` stops the layer running there; it does not destroy anything, and nothing plans that state again. To remove the resources, empty the file's variables first (`waf_policies = {}`), run the apply workflow, then delete the file.
+
 ## Sequential Dependency Model (3-Tier Pipeline)
 
-Infrastructure execution follows three deterministic tiers. Everything within a single tier runs concurrently, whilst each tier is planned and applied strictly after the preceding tier completes:
+Infrastructure execution follows three deterministic tiers. Everything within a single tier runs concurrently, whilst each tier is planned and applied strictly after the preceding tier completes. A tier covers a layer wherever it runs, platform and environments alike: prod's and dev's `zones` both apply in Tier 2.
 
 ```
 Tier 1: Platform Authorisation
@@ -117,7 +177,7 @@ Tier membership is derived directly from the Terraform source code - calling the
 
 **Product isolation over combined states.** A WAF, DNS, or load balancer apply cannot propose destroying a zone, because zones are not in its state. Zone deletion is the most destructive failure mode in Cloudflare, as it immediately cascades to eliminate all DNS records. Splitting state also allows each layer's pipeline runner to hold a tightly scoped token: `waf` requires `Zone WAF:Edit` and `Zone:Read`, never `Zone:Edit`, plus `Account WAF:Edit` only where account-level WAF is enabled. The boundary is strictly enforced across roles: `account_governance` is the only layer whose credentials can grant administrative access, and `zerotrust` is the only layer that controls access behind Cloudflare Access. Neither holds zone-level modification rights.
 
-**Zone as a `for_each` key, not a directory.** Maintaining a directory per account and zone would mean onboarding a zone requires adding duplicated `.tf` orchestrator files. A fleet-wide module version bump would touch hundreds of files. Adding a zone here needs only a `zones.tfvars` entry; `zone_config.tfvars` overrides its baseline, and `dns.tfvars` holds its records.
+**Zone as a `for_each` key, not a directory.** Maintaining a directory per account and zone would mean onboarding a zone requires adding duplicated `.tf` orchestrator files. A fleet-wide module version bump would touch hundreds of files. Environment folders hold only tfvars, never `.tf`, so they do not bring that back. Adding a zone here needs only a `zones.tfvars` entry in the environment that owns it; `zone_config.tfvars` overrides its baseline, and `dns.tfvars` holds its records.
 
 **DNS separated from Zone lifecycle.** Zone lifecycle management (creation, rate plan subscription, TLS minimum versions, and security level) is separated from high-velocity DNS record management. Routine record changes cannot trigger zone-level recreation or setting drift, and teams managing DNS records do not require permissions to alter zone subscriptions or TLS settings.
 
@@ -133,7 +193,7 @@ This design requires the Cloudflare API to be accessible at plan time for consum
 
 ### Reading a layer's outputs
 
-Several hand-overs in this document are a layer output: `name_servers`, `device_posture_rule_ids`, `origin_trust_bundles`, `turnstile_sitekeys`, `pages_access_applications`, `ai_gateway_endpoints`. The pipeline exports none of them as an artifact - only `resource_tags`, for the tags job. `terraform apply` prints every root output under `Outputs:` at the end of the `Terraform apply` step of that layer's `<account>-<layer>-apply` job, sensitive ones as `<sensitive>`, so that job log is where to read them. `terraform output` itself needs a directory initialised against the layer's state, which this repository only does inside the pipeline.
+Several hand-overs in this document are a layer output: `name_servers`, `device_posture_rule_ids`, `origin_trust_bundles`, `turnstile_sitekeys`, `pages_access_applications`, `ai_gateway_endpoints`. The pipeline exports none of them as an artifact - only `resource_tags`, for the tags job. `terraform apply` prints every root output under `Outputs:` at the end of the `Terraform apply` step of that layer's apply job, sensitive ones as `<sensitive>`, so that job log is where to read them. `terraform output` itself needs a directory initialised against the layer's state, which this repository only does inside the pipeline.
 
 ## Config precedence
 
@@ -141,11 +201,11 @@ Lowest precedence first:
 
 1. `layers/<layer>/defaults.auto.tfvars`: platform baseline, auto-loaded from the layer's working directory. Customer-agnostic.
 2. `local.auto.tfvars` in a layer directory: operator local experiments, for an offline plan in a scratch copy. Auto-loaded after `defaults.auto.tfvars`, because Terraform reads `*.auto.tfvars` files in lexical order, so it overrides the baseline. Strictly Gitignored.
-3. `accounts/<account>/*.tfvars`: passed explicitly with `-var-file` flags, which Terraform reads after every `*.auto.tfvars`, so they override both. That includes the guardrails: an `allow_*` variable set in an account's tfvars relaxes it for that account, so review such a change as a policy exception.
+3. `accounts/<account>/*.tfvars`, or `accounts/<account>/<env>/*.tfvars` plus the account's `account.tfvars` for an environment: passed explicitly with `-var-file` flags, which Terraform reads after every `*.auto.tfvars`, so they override both. That includes the guardrails: an `allow_*` variable set in an account's tfvars relaxes it for that account, so review such a change as a policy exception.
 
-Terraform `-var-file` arguments do not merge maps across files: if two files define the same variable, the last file wins wholesale. Account configuration is therefore partitioned by variable rather than by zone: `zones.tfvars` owns the zone inventory, `zone_config.tfvars` owns zone settings, `dns.tfvars` owns DNS records, and `waf.tfvars` owns firewall rules. No two files define the same top-level variable.
+Terraform `-var-file` arguments do not merge maps across files: if two files define the same variable, the last file wins wholesale. Configuration within a folder is therefore partitioned by variable rather than by zone: `zones.tfvars` owns the zone inventory, `zone_config.tfvars` owns zone settings, `dns.tfvars` owns DNS records, and `waf.tfvars` owns firewall rules. No two files define the same top-level variable.
 
-The helper script `.github/scripts/tf-varfiles.sh` verifies variable declarations dynamically, ensuring that only the relevant `.tfvars` files are passed to each layer. It also enforces the rule above: if two account files passed to the same layer assign the same variable, it fails, and so do the plan and the `config guards` job in `ci.yml`, which checks every account and layer pair. A layer's `defaults.auto.tfvars` is not part of that check, because an account file overriding a platform default is intended.
+The helper script `.github/scripts/tf-varfiles.sh` verifies variable declarations dynamically, ensuring that only the relevant `.tfvars` files are passed to each layer. It also enforces the rule above: if two files passed to the same layer assign the same variable, it fails, and so do the plan and the `config guards` job in `ci.yml`, which checks every layer against every account folder and environment folder. The same job fails a tfvars file that no layer running in its folder claims, such as a `waf.tfvars` renamed to something else, or a `zone_config.tfvars` with no `zones.tfvars` beside it. A layer's `defaults.auto.tfvars` is not part of that check, because an account file overriding a platform default is intended.
 
 ## What is committed
 
@@ -168,22 +228,24 @@ export TF_VAR_origin_pull_certificates='{"api_origin":{"certificate":"<client_ce
 export TF_VAR_pages_project_secrets='{"admin_portal":{"production":{"SESSION_SECRET":"<value>"}}}'
 ```
 
-`.gitignore` enforces default-deny rules for `*.tfvars`, with explicit whitelisting for `layers/*/defaults.auto.tfvars` and `accounts/*/*.tfvars`. It explicitly re-denies `**/terraform.tfvars`, `**/local.auto.tfvars`, and `**/*.local.tfvars`.
+`.gitignore` enforces default-deny rules for `*.tfvars`, with explicit whitelisting for `layers/*/defaults.auto.tfvars`, `accounts/*/*.tfvars` and `accounts/*/*/*.tfvars`. It explicitly re-denies `**/terraform.tfvars`, `**/local.auto.tfvars`, and `**/*.local.tfvars`.
 
 ## Pipeline Execution & Layer Mapping
 
 Terraform is executed strictly within GitHub Actions CI/CD pipelines and never on local developer or operator workstations. The project must never be initialised against its state backend or applied locally: credentials, scoped API tokens, and remote state keys reside exclusively within GitHub Environments protected by strict RBAC, mandatory reviews, and approval gates. (An offline plan of a scratch copy, with no backend and a dummy token, is how a contributor proves a guardrail - see [CONTRIBUTING.md](../CONTRIBUTING.md).)
 
 Plans and applies are dispatched by hand from the Actions tab. When one runs:
-1. `tf-matrix.sh` selects every account and layer pair the `account` and `layer` inputs allow - the whole fleet by default - and sorts the layers into three apply tiers. (On a pull request, `ci.yml` uses the same script to pick pairs from the changed files for its offline plan.)
+1. `tf-matrix.sh` selects every run - an account, a scope (`platform` or an environment folder) and a layer whose tfvars sits in that folder - that the `account`, `environment` and `layer` inputs allow, the whole fleet by default, and sorts the layers into three apply tiers. (On a pull request, `ci.yml` uses the same script to pick runs from the changed files for its offline plan.)
 2. The pipeline runner initialises the target layer dynamically using remote backend flags, without hardcoding bucket configurations into version control.
-3. `tf-varfiles.sh` resolves and supplies the exact `-var-file` arguments declared for that layer.
-4. The plan runs in the `<account>-plan` environment with a read-only token and is saved as an immutable plan artifact. A value-free summary of resource addresses and actions goes to the job summary.
-5. Upon human approval in the `<account>-<layer>-apply` environment, the apply workflow consumes the exact plan file produced in the planning stage.
+3. `tf-varfiles.sh` resolves and supplies the exact `-var-file` arguments declared for that layer, from that folder.
+4. The plan runs in the scope's plan environment (`<account>-plan`, or `<account>-<env>-plan`) with a read-only token and is saved as an immutable plan artifact. A value-free summary of resource addresses and actions goes to the job summary.
+5. Upon human approval in the scope's apply environment for that layer (`<account>-<layer>-apply`, or `<account>-<env>-<layer>-apply`), the apply workflow consumes the exact plan file produced in the planning stage.
+
+In the rest of this document, `<account>-plan` and `<account>-<layer>-apply` name the environments of whichever scope the layer runs in: read them as `<account>-<env>-plan` and `<account>-<env>-<layer>-apply` for a layer in an environment folder.
 
 ### Layer Variable File Mapping
 
-The pipeline maps variable files to layers dynamically. The table below lists the configuration files and sensitive environment variables consumed by each layer during automated execution. Only `account.tfvars`, and `zones.tfvars` for a layer that declares `zones`, are required: every other variable has a default, in the layer or its `defaults.auto.tfvars`, so a file an account does not have is simply not passed.
+The pipeline maps variable files to layers dynamically. The table below lists the configuration files and sensitive environment variables consumed by each layer during automated execution. The files come from the folder the layer runs in, except `account.tfvars`, which always comes from the account folder. Only `account.tfvars` and the layer's own `<layer>.tfvars` are required: every other variable has a default, in the layer or its `defaults.auto.tfvars`, so a file a folder does not have is simply not passed. A layer that declares `zones` in a folder with no `zones.tfvars` is passed `-var=zones={}`.
 
 | Layer                | `-var-file` Arguments                                                 | Sensitive Environment Variables                                                                                               |
 | ----------------------| -----------------------------------------------------------------------| -------------------------------------------------------------------------------------------------------------------------------|
@@ -212,7 +274,7 @@ The pipeline maps variable files to layers dynamically. The table below lists th
 | `zerotrust`          | `account.tfvars`, `zerotrust.tfvars`, `tags.tfvars`                   | `TF_VAR_identity_provider_secrets` (from the `<account>-plan` environment; must be set, `{}` only if no OAuth-type provider is declared) |
 | `zones`              | `account.tfvars`, `zones.tfvars`, `zone_config.tfvars`, `tags.tfvars` | None                                                                                                                          |
 
-Like `zones.tfvars`, `tags.tfvars` reaches several layers: it assigns `resource_tags`, which `zones`, `zerotrust`, `r2`, `workers` and `d1` each declare and each read their own section of. `d1.tfvars` works the same way as `zones.tfvars`: it is the D1 inventory, the `d1` layer creates what it lists, and `workers` resolves a binding's key against it by name - so it must assign `d1_databases` and nothing else, or it stops reaching `workers`. The layers resolve and output the tags; a pipeline job writes them after apply, because the provider has no tagging resource yet. See [Resource tags](../.github/workflows/README.md#resource-tags).
+Like `zones.tfvars`, `tags.tfvars` reaches several layers, those of them that run in its folder: it assigns `resource_tags`, which `zones`, `zerotrust`, `r2`, `workers` and `d1` each declare and each read their own section of. `d1.tfvars` works the same way as `zones.tfvars`: it is the D1 inventory, the `d1` layer creates what it lists, and `workers` resolves a binding's key against it by name - so it must assign `d1_databases` and nothing else, or it stops reaching `workers`. The layers resolve and output the tags; a pipeline job writes them after apply, because the provider has no tagging resource yet. See [Resource tags](../.github/workflows/README.md#resource-tags).
 
 ### Remote state
 
@@ -223,7 +285,7 @@ The backend configuration block is committed commented out so that automated CI 
 ```bash
 terraform init -reconfigure \
   -backend-config="bucket=<state-bucket>" \
-  -backend-config="key=account_a/zones.tfstate" \
+  -backend-config="key=account_a/prod/zones.tfstate" \
   -backend-config="endpoints={s3=\"https://<state-account-id>.r2.cloudflarestorage.com\"}"
 ```
 
@@ -231,13 +293,13 @@ terraform init -reconfigure \
 
 This feature requires Terraform 1.11.0 or newer. Every layer enforces `required_version = ">= 1.12.0"`, which covers it: the floor is 1.12 because the modules rely on `||` and `&&` short-circuiting. Either way, an older Terraform cannot silently run an unlocked apply. The CI/CD pipeline pins Terraform 1.14.6.
 
-Pipeline concurrency groups serialise runs per state key as an additional safeguard.
+The key is `<account>/<layer>.tfstate` for a layer in the account folder and `<account>/<env>/<layer>.tfstate` for one in an environment folder. The bucket is the scope's own, `<TF_BACKEND_BUCKET_PREFIX>-<account>-<scope>`, or the single shared `TF_BACKEND_BUCKET`. Pipeline concurrency groups serialise runs per state key as an additional safeguard.
 
 ## Referring to other resources
 
 Resources reference each other by logical key, never by physical Cloudflare ID. A WAF policy specifies `zone_key = "primary"`, which the layer resolves to a zone ID. Logical keys represent permanent identity: renaming a key causes Terraform to destroy and recreate the underlying resource.
 
-Keys are scoped locally to each account tree: `primary` in `account_a` is completely independent of `primary` in `account_b`.
+Keys are scoped locally to each folder: `primary` in `account_a/prod` is completely independent of `primary` in `account_a/dev` and of `primary` in `account_b/prod`. A layer cannot reference a key declared in another folder.
 
 `preflight.tf` in each layer, together with variable validations and module preconditions, enforces guardrails at plan time. A check that expresses a policy rather than a structural fault usually has an `allow_*` switch in the layer's defaults. A selection of what fails the plan - each layer's section below has the rest:
 - Every layer: a key reference - `zone_key`, `tunnel_key`, `member_keys`, `policy_keys` and the like - that names nothing, with an explicit error.
@@ -261,10 +323,10 @@ Keys are scoped locally to each account tree: `primary` in `account_a` is comple
 
 ## Zones
 
-The `zones` layer manages zone lifecycle, rate plan subscriptions, TLS posture, zone settings and, where a zone or the account asks for it, bot management. Adding a zone needs only a `zones.tfvars` entry: with no `zone_config` entry it gets the platform baseline, and its records go in `dns.tfvars`.
+The `zones` layer manages zone lifecycle, rate plan subscriptions, TLS posture, zone settings and, where a zone or the account asks for it, bot management. Adding a zone needs only a `zones.tfvars` entry in its environment folder: with no `zone_config` entry it gets the platform baseline, and its records go in `dns.tfvars`.
 
 ```hcl
-# accounts/account_a/zones.tfvars
+# accounts/account_a/prod/zones.tfvars
 zones = {
   primary = {
     domain_name = "example.com"
@@ -277,7 +339,7 @@ zones = {
 ```
 
 ```hcl
-# accounts/account_a/zone_config.tfvars
+# accounts/account_a/prod/zone_config.tfvars
 zone_config = {
   primary = {
     ssl_mode         = "strict"
@@ -299,7 +361,7 @@ A new zone stays `pending` until the registrar points at the nameservers in this
 `zone_config.<key>.dnssec = true` signs a zone with DNSSEC, Cloudflare holding the keys. It is off by default (`default_dnssec = false`) because not every zone can take it: it needs `zone_type` `full` or `secondary` (anything else fails the plan), and it only protects the zone once the registrar publishes the DS record. `dnssec` is its own field rather than a `zone_settings` key, because DNSSEC has its own API; a `dnssec` key in `zone_settings` fails the plan.
 
 ```hcl
-# accounts/account_a/zone_config.tfvars
+# accounts/account_a/prod/zone_config.tfvars
 zone_config = {
   primary = {
     dnssec = true
@@ -337,7 +399,7 @@ zone_config = {
 The `dns` layer manages DNS records independently of zone containers. Isolating DNS records into its own layer prevents routine record updates from introducing drift or risk to zone settings.
 
 ```hcl
-# accounts/account_a/dns.tfvars
+# accounts/account_a/prod/dns.tfvars
 dns_config = {
   primary = {
     dns_records = [
@@ -365,7 +427,7 @@ dns_config = {
 The `waf` layer manages custom firewall rules, rate limiting, managed rulesets and per-category bot traffic rules, one `waf_policies` entry per zone. Operators select baseline security policies by name rather than writing complex wirefilter expressions manually.
 
 ```hcl
-# accounts/account_a/waf.tfvars
+# accounts/account_a/prod/waf.tfvars
 waf_trusted_ip_ranges = ["203.0.113.0/24"] # block_admin_from_untrusted needs it
 
 waf_policies = {
@@ -418,7 +480,7 @@ All four count over a 60-second window, per client IP per data centre.
 An exception turns off specific managed rules for narrowly scoped traffic, such as a route that accepts HTML by design, while every other managed rule keeps running. Exceptions are skip rules placed at the top of the `http_request_firewall_managed` entry point, ahead of the execute rules. A skip in `custom_block_rules` cannot do this: Cloudflare only accepts a skip naming individual rulesets or rules in the phase that executes them, so from the custom phase the only option is `skip.phases`, which drops every managed ruleset at once.
 
 ```hcl
-# accounts/account_a/waf.tfvars
+# accounts/account_a/prod/waf.tfvars
 waf_html_submission_paths = [
   "/templates/new",
   "/templates/[0-9]+",
@@ -456,7 +518,7 @@ The routes are application-specific, so `waf_html_submission_paths` has no platf
 On an Enterprise account with the account-level WAF entitlement, the baseline can be enforced once for every Enterprise zone instead of being copied into each zone's policy. The layer then also writes an account custom ruleset, executed from the account's `http_request_firewall_custom` entry point, and the account's `http_request_firewall_managed` entry point. Not every Enterprise account has the entitlement, so it is off unless `account_waf_enabled = true`, and Cloudflare only rejects an unentitled account at apply, not at plan.
 
 ```hcl
-# accounts/<account>/waf.tfvars
+# accounts/<account>/waf.tfvars - the account folder: the account-level WAF exists once per account
 account_waf_enabled = true
 
 account_waf = {
@@ -469,6 +531,7 @@ account_waf = {
 
 The rules come from the same catalogue as the zone policies. `account_waf_baseline_custom_rules` and `account_waf_baseline_managed_rulesets` hold the platform selection in `layers/waf/defaults.auto.tfvars`: `block_known_exploit_paths`, `block_disallowed_methods` and `block_attack_score`, and `cloudflare_managed` and `owasp_core` tuned by the same `waf_owasp_*` and `waf_managed_rules_action` settings. An account that sets either list replaces it. `account_waf` adds the scope, the tenant's own `custom_rules`, `managed_rulesets` and `managed_exceptions`, and `bot_management_enabled`, which account-level rules reading `cf.bot_management.*` need just as zone policies do.
 
+- **One folder per account.** The account entry points exist once per account, so set `account_waf_enabled` in one folder only. In the account folder there is no zone inventory, so `zone_keys` must stay empty, and the double-execution warning below cannot see the zone policies in the environment folders. To list zones, enable it instead in the one environment folder that owns them.
 - **Enterprise zones only.** Cloudflare requires every account-level execute rule to end with `and cf.zone.plan eq "ENT"`, and the module always writes it. A zone in `account_waf.zone_keys` whose `zone_tier` is not `enterprise` fails the plan, because it would be listed as covered while getting nothing.
 - **Evaluation order.** The account entry point in a phase runs before the zone's. A zone's exceptions and skips do not reach account-level rules: turn an account-level managed rule off for some traffic with `account_waf.managed_exceptions`.
 - **Double execution.** A zone policy that still executes a managed ruleset the account level runs on the same zone evaluates it twice. The plan warns; drop the ruleset from the zone policy.
@@ -567,7 +630,7 @@ r2_buckets = {
 }
 ```
 
-A bucket that declares `lifecycle_rules` replaces `default_lifecycle_rules` rather than adding to it, so the example above loses the default rule that aborts incomplete multipart uploads after 7 days. Declare that rule again alongside your own, as `accounts/account_a/r2.tfvars` does, or set `lifecycle_rules = []` to opt out deliberately.
+A bucket that declares `lifecycle_rules` replaces `default_lifecycle_rules` rather than adding to it, so the example above loses the default rule that aborts incomplete multipart uploads after 7 days. Declare that rule again alongside your own, as `accounts/account_a/prod/r2.tfvars` does, or set `lifecycle_rules = []` to opt out deliberately.
 
 The lifecycle and lock resources own each bucket's whole rule list, and every bucket declares its `r2.dev` setting, so a rule added or a switch flipped in the dashboard is reverted on the next apply. Each lock rule sets exactly one of `retain_for_days`, `retain_until_date` or `retain_indefinitely`.
 
@@ -852,7 +915,7 @@ The `tunnels` layer manages Cloudflare Tunnels: outbound-only `cloudflared` conn
 It is deliberately separate from `zerotrust`. Access decides *who* may reach an application; a tunnel decides *what* is reachable at all. Separate state and separate tokens mean an Access policy change cannot delete a tunnel, and a tunnel change cannot loosen a policy.
 
 ```hcl
-# accounts/account_a/tunnels.tfvars
+# accounts/account_a/prod/tunnels.tfvars
 cloudflare_tunnels = {
   london_dc = {
     name = "lon-dc-01"
@@ -904,7 +967,7 @@ As with tunnels, no secret is sent and the token is never read. Fetch it when in
 A node made in the dashboard, often so its host could be installed before the pipeline ran, is not matched by name: applied alongside it, the layer creates a second node of the same name, with a new ID and a token no host is running. Declare the node in `mesh_nodes` as usual, then map its key to the node's existing ID in `mesh_node_import_ids`, and `layers/tunnels/imports.tf` imports it (import id: `<account_id>/<node_id>`). `imports.tf` carries the API query that lists the IDs.
 
 ```hcl
-# accounts/account_a/tunnels.tfvars
+# accounts/account_a/prod/tunnels.tfvars
 mesh_node_import_ids = {
   leeds_branch = "00000000-0000-0000-0000-000000000000"
 }
@@ -936,7 +999,7 @@ The `logpush` layer manages Logpush jobs: one dataset, pushed from an account or
 > **Enterprise only.** Cloudflare refuses a Logpush job on any other plan. On an account without it, leave `logpush_jobs = {}`.
 
 ```hcl
-# accounts/account_a/logpush.tfvars
+# accounts/account_a/logpush.tfvars - an account dataset, in the account folder
 logpush_jobs = {
   audit_archive = {
     dataset = "audit_logs"
@@ -945,7 +1008,12 @@ logpush_jobs = {
       field_names = ["When", "ActionType", "ActorEmail", "ActorIP", "ResourceType", "ResourceID"]
     }
   }
+}
+```
 
+```hcl
+# accounts/account_a/prod/logpush.tfvars - a zone dataset, in the environment that owns the zone
+logpush_jobs = {
   primary_http_requests = {
     dataset          = "http_requests"
     zone_key         = "primary" # zones.tfvars must give this zone zone_tier = "enterprise"
@@ -961,7 +1029,7 @@ logpush_jobs = {
 ```
 
 ### Scope
-Each dataset is produced per zone (`http_requests`, `dns_logs`, ...) or per account (`audit_logs`, `gateway_dns`, `access_requests`, ...), and a few, such as `firewall_events`, at both. A job for a zone dataset names a `zone_key`; a job for an account dataset does not. The catalogue that decides which is `logpush_zone_datasets` and `logpush_account_datasets` in `layers/logpush/variables.tf`, and a job in the wrong scope, or on a dataset in neither list, fails the plan rather than the apply.
+Each dataset is produced per zone (`http_requests`, `dns_logs`, ...) or per account (`audit_logs`, `gateway_dns`, `access_requests`, ...), and a few, such as `firewall_events`, at both. A job for a zone dataset names a `zone_key`; a job for an account dataset does not. An account dataset job normally goes in the account folder's `logpush.tfvars`, and a zone job in the `logpush.tfvars` of the environment that owns the zone, next to its `zones.tfvars`. The catalogue that decides which is `logpush_zone_datasets` and `logpush_account_datasets` in `layers/logpush/variables.tf`, and a job in the wrong scope, or on a dataset in neither list, fails the plan rather than the apply.
 
 A zone-scoped job also needs its zone on Enterprise. The layer reads `zone_tier` from `zones.tfvars` and fails the plan below `logpush_min_zone_tier`, so declare the zone's real plan there. A zone with no `zone_tier` counts as `default_zone_tier`, which is `free`, and fails.
 
@@ -989,7 +1057,7 @@ Both are read by the plan, so the pipeline takes them from the `<account>-plan` 
 | `default_logpush_output_type` | `"ndjson"` | One record format across every job. |
 | `default_cve_2021_44228_redaction` | `true` | Rewrites `${` to `x{` in the output, so a Log4Shell lookup string a client sent never reaches a downstream log processor intact. |
 | `logpush_min_zone_tier` | `"enterprise"` | Fails the plan for a zone-scoped job on a lower plan, which Cloudflare would refuse at apply. |
-| `required_logpush_account_datasets` | `[]` | Account datasets every account must push, e.g. `["audit_logs"]`. Empty by default because Logpush is Enterprise-only. |
+| `required_logpush_account_datasets` | `[]` | Account datasets the account folder must push, e.g. `["audit_logs"]`. Empty by default because Logpush is Enterprise-only. Checked only in the account folder, and only when it has a `logpush.tfvars`: environment folders and accounts without Logpush are never checked. Set it per customer in the account folder's `logpush.tfvars`, or fleet-wide here. |
 | `allow_logpush_sampling` | `false` | Fails the plan if a job samples its output. A sampled log drops the event that matters as readily as any other. |
 | `allow_insecure_logpush_destinations` | `false` | Fails the plan for a plain `http://` destination or `insecure-skip-verify=true`, checked against secret destinations too. |
 
@@ -1323,7 +1391,7 @@ A row sets exactly one of `ip`, `asn` or `hostname` (`{ url_hostname, exclude_ex
 The `rules` layer manages zone-level traffic modification phases: Cache Rules (`http_request_cache_settings`), Transform Rules (`http_request_late_transform`), Origin Rules (`http_request_origin`), Single Redirects (`http_request_dynamic_redirect`), and Configuration Rules (`http_config_settings`).
 
 ```hcl
-# accounts/account_a/rules.tfvars
+# accounts/account_a/prod/rules.tfvars
 rule_policies = {
   primary = {
     zone_key = "primary"
@@ -1407,7 +1475,7 @@ Each module owns its phase's entry-point ruleset for the zone. Values in these r
 The `bulk_redirects` layer manages high-volume URL redirection at the Cloudflare edge, executing redirects before requests reach origin servers or Worker invocations.
 
 ```hcl
-# accounts/account_a/bulk_redirects.tfvars
+# accounts/account_a/prod/bulk_redirects.tfvars
 bulk_redirect_lists = {
   vanity_urls = {
     name         = "redirects_vanity_urls"
@@ -1443,7 +1511,7 @@ bulk_redirect_rules = [
 ### Operational Considerations
 - **Status Codes:** Use 302 (temporary) redirects during active testing or initial migration phases. Browsers cache 301 (permanent) redirects aggressively, making routing corrections difficult to propagate quickly. A row may use 301, 302, 307 or 308; one that states none gets `default_status_code`, 302.
 - **Scope Restriction:** Scope redirect rules to specific zones using `scope_zone_keys` to limit blast radius. The layer needs no zone ID for this: each key becomes that zone's `domain_name` from `zones.tfvars`, matched as the host or any subdomain of it, and `scope_hostnames` adds exact hosts. A row whose source hostname is outside the zone inventory fails the plan unless `allow_hostnames_outside_zone_inventory` is set.
-- **Rule Order:** `bulk_redirect_rules` is an ordered list, one rule per list, and the first redirect that matches wins. `enabled = false` stages or rolls back a list. The layer owns the account's single `http_request_redirect` entry-point ruleset, so nothing else may manage it.
+- **Rule Order:** `bulk_redirect_rules` is an ordered list, one rule per list, and the first redirect that matches wins. `enabled = false` stages or rolls back a list. The layer owns the account's single `http_request_redirect` entry-point ruleset, so nothing else may manage it, and its `scope.tf` (`deployment_scope = "single"`) fails any run where two folders of one account hold a `bulk_redirects.tfvars`. Lists for every environment's hostnames go in that one file.
 - **Dataset Scalability:** `manage_items` defaults to `false`, and a managed list over `default_max_managed_items` (500) rows fails the plan. A larger dataset stays unmanaged and is loaded through the Lists API (`PUT .../rules/lists/<list_id>/items`) against the `list_id` in the `bulk_redirect_lists` output. This repository ships no loader for it: nothing in the pipeline loads redirect rows, whatever the output's description suggests.
 
 A row's `source_url` is a hostname and path, with no scheme or query string; `target_url` is a full URL with its scheme; `preserve_path_suffix` needs `subpath_matching`; and duplicate sources fail the plan.
@@ -1467,7 +1535,7 @@ A row's `source_url` is a hostname and path, with no scheme or query string; `ta
 The `workers` layer manages Cloudflare Workers scripts, Workers KV namespaces, queues, script bindings, routes, custom domains, and cron triggers. It binds D1 databases but does not create them: those belong to the [`d1` layer](#d1).
 
 ```hcl
-# accounts/account_a/workers.tfvars
+# accounts/account_a/prod/workers.tfvars
 kv_namespaces = {
   config = {
     title = "account-a-config"
@@ -1510,7 +1578,7 @@ A Worker can also take `custom_domains = [{ zone_key = "primary", hostname = "ap
 Queues are declared in the same file as the Workers that use them, and D1 databases in `d1.tfvars`. Both are bound by logical key, so no account tree carries a database UUID or a queue ID.
 
 ```hcl
-# accounts/account_a/workers.tfvars - the same file as above: these Workers go in its one worker_scripts map
+# accounts/account_a/prod/workers.tfvars - the same file as above: these Workers go in its one worker_scripts map
 queues = {
   telemetry = {
     name = "account-a-telemetry"
@@ -1593,7 +1661,7 @@ The plan also fails, with no override, for a key that names nothing (`zone_key`,
 The `d1` layer manages D1 databases - Cloudflare's serverless SQLite - and applies their schema migrations after every apply. A Worker binds a database by key in the `workers` layer; this layer only creates it.
 
 ```hcl
-# accounts/account_a/d1.tfvars - read by the d1 and workers layers
+# accounts/account_a/prod/d1.tfvars - read by the d1 and workers layers
 d1_databases = {
   telemetry = {
     name                  = "account-a-telemetry"
@@ -1636,7 +1704,7 @@ The plan also fails, with no override, for two entries sharing a name (case-inse
 
 D1 databases were declared in `workers.tfvars` before this layer existed. The move keeps every database and every row:
 
-1. Move the `d1_databases` block from `accounts/<account>/workers.tfvars` into a new `accounts/<account>/d1.tfvars`, unchanged. Move any `default_d1_*` or `allow_replicated_d1_in_jurisdiction` override out of `workers.tfvars` into a file of its own; the `workers` layer no longer declares them.
+1. Move the `d1_databases` block from `workers.tfvars` into a new `d1.tfvars` in the same folder, unchanged. Move any `default_d1_*` or `allow_replicated_d1_in_jurisdiction` override out of `workers.tfvars` into a file of its own; the `workers` layer no longer declares them.
 2. Create the `<account>-d1-apply` environment with a `D1:Edit` token (`bootstrap-environments.sh` and `bootstrap-account-tokens.sh` both cover it). The `workers` token can drop to `D1:Read`.
 3. Apply. `d1` runs first and adopts each existing database by name, with no change to it. `workers` then drops the databases from its own state through the `removed` block in `workers.tf`, which has `destroy = false`, and resolves each binding to the same UUID as before, so no Worker changes.
 
@@ -1649,7 +1717,7 @@ Read both plans before approving. The `d1` plan should show one import per datab
 The `load_balancing` layer manages origin health monitors, origin pools, and zone-level load balancers.
 
 ```hcl
-# accounts/account_a/load_balancing.tfvars
+# accounts/account_a/prod/load_balancing.tfvars
 load_balancers = {
   api_lb = {
     zone_key    = "primary"
@@ -1700,13 +1768,13 @@ origin_pulls = {
     hostnames = [
       { hostname = "api", certificate_key = "api_origin" },
       { hostname = "legacy", certificate_key = "api_origin", enabled = false },
-      { hostname = "partner", certificate_id = "2458ce5a-0c35-4c7f-82c7-8e9487d3ff60" },
+      { hostname = "partner", certificate_id = "22222222-2222-2222-2222-222222222222" },
     ]
   }
 }
 ```
 
-A hostname is qualified against its zone, and one belonging to another zone fails the plan rather than being silently turned into `api.other.com.example.com`. Only a single label (`api`) or `@` (the apex) is qualified; a multi-label relative name such as `api.eu` is taken as written, and then fails as another zone's. Each hostname sets exactly one of `certificate_key` or `certificate_id`, and an `origin_pulls` key with no entry in `zones.tfvars` fails the plan. `enabled = false` parks an association without deleting it, which is the reversible way to take a hostname out.
+A hostname is qualified against its zone, and one belonging to another zone fails the plan rather than being silently turned into `api.example.net.example.com`. Only a single label (`api`) or `@` (the apex) is qualified; a multi-label relative name such as `api.eu` is taken as written, and then fails as another zone's. Each hostname sets exactly one of `certificate_key` or `certificate_id`, and an `origin_pulls` key with no entry in `zones.tfvars` fails the plan. `enabled = false` parks an association without deleting it, which is the reversible way to take a hostname out.
 
 ### Cloudflare's default certificate identifies Cloudflare, not you
 
@@ -1791,7 +1859,7 @@ Edge and origin TLS certificates, managed by the `certificates` layer, which cal
 It is split from `zones` for the same reasons as `origin_pulls`: its state can hold custom certificate private keys, and its token needs `SSL and Certificates:Edit` without `Zone:Edit` or `DNS:Edit`. It is split from `origin_pulls`, which holds the same grant, because what visitors are shown and what the origin is shown are reviewed by different people. Cloudflare has no narrower permission group, so either token can do the other's job; the split buys a separate environment and reviewer list, not a smaller blast radius.
 
 ```hcl
-# accounts/account_a/certificates.tfvars
+# accounts/account_a/prod/certificates.tfvars
 certificates = {
   primary = {
     certificate_packs = {
@@ -1902,7 +1970,7 @@ The guardrails were proven by offline plans against provider 5.23.0 with a stubb
 The `turnstile` layer manages Cloudflare Turnstile widgets: the CAPTCHA replacement a form embeds, and the secret its backend validates the resulting token with. A widget is account-scoped and attached to no zone - the hostname list is free text, so a widget may legitimately name a domain this account does not hold, and Cloudflare will not warn when a hostname is wrong. The widget simply refuses to render on the page that embeds it.
 
 ```hcl
-# accounts/account_a/turnstile.tfvars
+# accounts/account_a/prod/turnstile.tfvars
 turnstile_widgets = {
   primary = {
     name = "Primary site (example.com)"
@@ -1959,7 +2027,7 @@ Embedding the sitekey, calling `/siteverify`, and storing the secret in the back
 The `pages` layer manages Cloudflare Pages projects - static and Jamstack front ends - through the [`pages_project`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-pages-project) module, once per project. It declares the project, its Git source and branch deployment rules, its per-environment bindings and env vars, and its custom domains, including the proxied CNAME behind each. It is its own layer rather than part of `workers`: Pages has its own permission group, and the token that can change what a site serves should not also be able to rewrite the Workers in front of the API that site calls.
 
 ```hcl
-# accounts/account_a/pages.tfvars
+# accounts/account_a/prod/pages.tfvars
 pages_projects = {
   docs_site = {
     name = "account-a-docs"
@@ -2039,7 +2107,7 @@ A project name is unique per account, so applying against a project created in t
 The `ai_gateway` layer manages Cloudflare AI Gateway through the [`ai_gateway`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-ai-gateway) module, once per gateway. A gateway is a proxy between an application and its AI providers: it logs, caches, rate limits and applies DLP, guardrails and spend limits to every request sent through it, and its dynamic routes choose a model per request. It is account-scoped and attached to no zone - a client reaches it by URL - so the layer reads nothing and nothing reads it.
 
 ```hcl
-# accounts/account_a/ai_gateway.tfvars
+# accounts/account_a/prod/ai_gateway.tfvars
 ai_gateways = {
   support_assistant = {
     gateway_id = "support-assistant"
@@ -2103,26 +2171,26 @@ A gateway ID is unique per account, so applying against one created in the dashb
 
 ## Notifications
 
-The `notifications` layer manages Cloudflare Notifications through the [`notifications`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-notifications) module: the policies that decide which events - a Universal SSL failure, an HTTP DDoS attack, an origin error spike, a Cloudflare incident - are sent where, and the webhook destinations they send to. It is account-scoped, as Cloudflare's alerting is: a policy about a zone names the zone in its filters rather than being attached to it, so the layer reads a zone only for a policy that names a `zone_key`.
+The `notifications` layer manages Cloudflare Notifications through the [`notifications`](https://github.com/CloudflareLandingZone/terraform-cloudflare-lz-notifications) module: the policies that decide which events - a Universal SSL failure, an HTTP DDoS attack, an origin error spike, a Cloudflare incident - are sent where, and the webhook destinations they send to. It is account-scoped, as Cloudflare's alerting is: a policy about a zone names the zone in its filters rather than being attached to it, so the layer reads a zone only for a policy that names a `zone_key`. Account-wide policies go in the account folder's `notifications.tfvars`; a policy that names a `zone_key` goes in the environment that owns the zone. A webhook is declared in the folder whose policies use it, and Cloudflare keeps one destination per name, so two folders give their webhooks different names.
 
 ```hcl
-# accounts/account_a/notifications.tfvars
+# accounts/account_a/prod/notifications.tfvars
 notification_webhooks = {
-  ops_receiver = {
-    name = "Ops alert receiver"
-    url  = "https://alerts.example.com/cloudflare"
+  prod_receiver = {
+    name = "Prod alert receiver" # not "Ops alert receiver", which the account folder's file uses
+    url  = "https://alerts.example.com/cloudflare/prod"
   }
   # The URL is the credential, so it arrives in TF_VAR_NOTIFICATION_WEBHOOK_SECRETS
-  noc_slack = { name = "NOC Slack" }
+  prod_slack = { name = "Prod Slack" }
 }
 
 notification_policies = {
   universal_ssl = {
-    name             = "Universal SSL events"
+    name             = "Universal SSL events (prod)"
     alert_type       = "universal_ssl_event_type"
     zone_keys        = ["primary"]
     email_recipients = ["noc@example.com"]
-    webhook_keys     = ["ops_receiver", "noc_slack"]
+    webhook_keys     = ["prod_receiver", "prod_slack"]
   }
 }
 ```
@@ -2134,7 +2202,7 @@ A policy is one `alert_type` sent to any mix of `email_recipients`, `webhook_key
 A Slack, Discord, Google Chat, Feishu or Microsoft Teams webhook URL is the whole credential for that channel. Leave `url` out of `notifications.tfvars` for any of those, or for a URL with a token or key in its query string, and supply it from the `<account>-plan` environment's `TF_VAR_NOTIFICATION_WEBHOOK_SECRETS`, keyed like `notification_webhooks`. The same secret carries an optional `secret`, which Cloudflare sends in the `cf-webhook-auth` header so a generic receiver can reject a request that did not come from Cloudflare:
 
 ```bash
-export TF_VAR_notification_webhook_secrets='{"noc_slack":{"url":"https://hooks.slack.com/services/..."},"ops_receiver":{"secret":"<random>"}}'
+export TF_VAR_notification_webhook_secrets='{"prod_slack":{"url":"https://hooks.slack.com/services/..."},"prod_receiver":{"secret":"<random>"}}'
 ```
 
 The plan fails for a credential-shaped URL in the file, a webhook with a URL in both places or in neither, and a secret keyed to no webhook. Both values land in this layer's state and saved plan in plain text. Cloudflare detects the destination type from the URL, so read `type` in the `notification_webhooks` output after the first apply (see [Reading a layer's outputs](#reading-a-layers-outputs)): a Slack URL reported as `generic` is being sent JSON the channel will not render. `last_success` and `last_failure` in the same output are Cloudflare's own record of whether anything arrived.
@@ -2151,7 +2219,7 @@ Most accounts already have policies, created in the dashboard. Cloudflare allows
 |---|---|---|
 | `default_policy_enabled` | `true` | A declared policy sends. Off is a per-policy statement, never a silent default. |
 | `allowed_email_domains` | `[]` (any) | When set, fails the plan for a recipient outside the list. Alerts carry hostnames, origin addresses and attack detail. |
-| `required_alert_types` | `[]` | Alert types every account must have an enabled policy for, such as `universal_ssl_event_type`. Empty because entitlement varies by plan. |
+| `required_alert_types` | `[]` | Alert types every account must have an enabled policy for, such as `universal_ssl_event_type`. Empty because entitlement varies by plan. Checked in every folder the layer runs in, so a non-empty list also makes each environment's `notifications.tfvars` declare those policies. |
 | `allow_insecure_webhook_urls` | `false` | Fails the plan for a plain `http://` webhook, checked against secret URLs as well, without printing them. |
 
 ### Out of Scope
@@ -2178,43 +2246,25 @@ Either way, the customer's repository:
 
 ### Onboarding Accounts within a Deployment Repository
 
-Within your customer's dedicated deployment repository, you can manage multiple administrative accounts (for example: `production`, `staging`, `development`):
+Within your customer's dedicated deployment repository, you can manage more than one Cloudflare account. Environments of one account (`prod`, `dev`, `test`) are folders inside its tree, not separate accounts - see [Platform and environments](#platform-and-environments).
 
-1. Create a directory `accounts/<account_name>/`.
-2. Copy all twenty-seven template `.tfvars` files from `accounts/account_a/`:
-   - `account.tfvars`
-   - `account_governance.tfvars`
-   - `ai_gateway.tfvars`
-   - `bulk_redirects.tfvars`
-   - `certificates.tfvars`
-   - `d1.tfvars`
-   - `device_posture.tfvars`
-   - `devices.tfvars`
-   - `dns.tfvars`
-   - `gateway.tfvars`
-   - `lists.tfvars`
-   - `load_balancing.tfvars`
-   - `logpush.tfvars`
-   - `notifications.tfvars`
-   - `origin_pulls.tfvars`
-   - `pages.tfvars`
-   - `r2.tfvars`
-   - `rules.tfvars`
-   - `tags.tfvars`
-   - `tunnels.tfvars`
-   - `turnstile.tfvars`
-   - `waf.tfvars`
-   - `wan.tfvars`
-   - `workers.tfvars`
-   - `zerotrust.tfvars`
-   - `zone_config.tfvars`
-   - `zones.tfvars`
-3. Update `account.tfvars` with the target Cloudflare Account ID.
-4. Populate `zones.tfvars` with your zone inventory, and configure layer-specific `.tfvars` files as required.
-5. Create the account's `<account>-plan` environment by hand, re-run `.github/scripts/bootstrap-environments.sh` for its `<account>-<layer>-apply` environments and `<account>-tags-apply`, and give each its own scoped `CLOUDFLARE_API_TOKEN`. The R2 state credentials are repository secrets, shared by every account. See [VARIABLES_AND_SECRETS.md](../VARIABLES_AND_SECRETS.md).
-6. The CI/CD pipeline dynamically discovers the new account tree and includes it in subsequent plan and apply runs.
+1. Create a directory `accounts/<account_name>/` with an `account.tfvars` holding the target Cloudflare Account ID.
+2. Copy the platform files you need from `accounts/account_a/` into it: `account_governance.tfvars`, `device_posture.tfvars`, `devices.tfvars`, `gateway.tfvars`, `lists.tfvars`, `logpush.tfvars`, `notifications.tfvars`, `tags.tfvars`, `wan.tfvars`, `zerotrust.tfvars`. Leave out what the account does not use: a layer with no file does not run.
+3. Create a folder per environment, `accounts/<account_name>/prod/` and so on, and copy the workload files you need from `accounts/account_a/prod/`: `zones.tfvars` first, then `zone_config.tfvars`, `dns.tfvars`, `waf.tfvars`, `rules.tfvars`, `certificates.tfvars`, `load_balancing.tfvars`, `origin_pulls.tfvars`, `pages.tfvars`, `r2.tfvars`, `workers.tfvars`, `d1.tfvars`, `tunnels.tfvars`, `turnstile.tfvars`, `ai_gateway.tfvars`, `bulk_redirects.tfvars`, `notifications.tfvars`, `tags.tfvars`.
+4. Populate each environment's `zones.tfvars` with its zone inventory, and configure the layer-specific `.tfvars` files as required.
+5. Create the plan environments by hand - `<account>-plan` and one `<account>-<env>-plan` per environment folder - then re-run `.github/scripts/bootstrap-environments.sh` for the `<account>-<layer>-apply` and `<account>-<env>-<layer>-apply` environments and `<account>-tags-apply`, and give each its own scoped `CLOUDFLARE_API_TOKEN` (`TOKEN_ENVIRONMENT=<env>` with `bootstrap-account-tokens.sh` makes an environment's set). With a state bucket per scope (`TF_BACKEND_BUCKET_PREFIX`), then run `ONLY_ACCOUNT=<account> bash .github/scripts/bootstrap-state-backend.sh` to create each scope's bucket and set its R2 keys in those environments; with one shared bucket the R2 credentials are repository secrets, shared by every account. See [VARIABLES_AND_SECRETS.md](../VARIABLES_AND_SECRETS.md).
+6. The CI/CD pipeline dynamically discovers the new account tree and its environments and includes them in subsequent plan and apply runs.
 
 No `.tf` orchestrator modifications are required.
+
+### Adding an environment to an account
+
+1. Create `accounts/<account>/<env>/` and add `zones.tfvars` plus a `<layer>.tfvars` for each layer the environment needs.
+2. Create the `<account>-<env>-plan` environment by hand with a read-only token.
+3. Run `ONLY_SCOPE=<env> REVIEWER_TEAMS="<team>" bash .github/scripts/bootstrap-environments.sh`. It creates one `<account>-<env>-<layer>-apply` environment per layer the folder uses, and the reviewers can differ from prod's.
+4. Run `TOKEN_ENVIRONMENT=<env> bash .github/scripts/bootstrap-account-tokens.sh` and set each token in its environment.
+5. With a state bucket per scope, run `ONLY_ACCOUNT=<account> ONLY_SCOPE=<env> bash .github/scripts/bootstrap-state-backend.sh`. It creates the environment's state bucket and sets its R2 keys in the environments from steps 2 and 3.
+6. Run the Terraform Apply workflow with `environment=<env>`.
 
 ## Adding a new product layer
 
@@ -2225,7 +2275,7 @@ To introduce a new Cloudflare product layer:
 3. If the layer binds to zones, include `zone_lookup.tf` and define `referenced_zones` so it resolves zone keys dynamically via `data "cloudflare_zone"` instead of reading external state files.
 4. Add `preflight.tf` to assert on all logical key references and platform guardrails at plan time.
 5. Provide a baseline `defaults.auto.tfvars` where appropriate.
-6. Add `<product>.tfvars` to each account directory under `accounts/*/`.
+6. Add `<product>.tfvars` to each account folder or environment folder that should run it. If the layer manages something an account has exactly one of, add a `scope.tf` declaring `locals { deployment_scope = "platform" }`, so its tfvars cannot be placed in an environment folder, or `"single"` if it must run next to an environment's zones, so its tfvars can sit in only one folder per account.
 7. Leave `.github/scripts/tf-matrix.sh` alone. A layer's tier is derived from its own source: a `data "cloudflare_zone"` block puts it in tier 3, anything else in tier 2. Only where that is wrong - the layer must apply ahead of everything, or must wait for zones without ever reading one - add a `tier.tf` to the layer declaring `locals { apply_tier = <1|2|3> }`, with a comment saying why the source cannot express it. The declaration wins over the derivation, and is range-checked and cross-checked against the `zone_base` call at selection time.
 8. Add the layer to the `ci.yml` self-test: the per-layer loop, the `zones.tfvars` expectation if it declares `zones`, the tier 3 expectation if it resolves a zone, and the `tags.tfvars` expectation if it declares `resource_tags`.
-9. Create a `<account>-<product>-apply` environment per account with its own scoped token (`ONLY_LAYER=<product>` with `bootstrap-environments.sh`). If the layer takes a `TF_VAR_` secret, add a conditional export to the plan step of `_terraform-run.yml`.
+9. Create a `<account>-<product>-apply` environment (`<account>-<env>-<product>-apply` in an environment folder) wherever the layer runs, each with its own scoped token (`ONLY_LAYER=<product>` with `bootstrap-environments.sh`). If the layer takes a `TF_VAR_` secret, add a conditional export to the plan step of `_terraform-run.yml`.

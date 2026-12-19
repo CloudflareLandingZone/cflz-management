@@ -16,7 +16,7 @@ default_logpush_timestamp_format = "rfc3339"
 # Log4Shell lookup strings a client sent are defanged before they reach a downstream log processor.
 default_cve_2021_44228_redaction = true
 
-# Account datasets every account must push, e.g. ["audit_logs"]. Empty because Logpush is Enterprise-only and this layer runs for every account.
+# Account datasets the account folder must push when it runs Logpush, e.g. ["audit_logs"]. Environment folders and accounts without Logpush are not checked. Empty because Logpush is Enterprise-only; set it per customer in the account folder's logpush.tfvars.
 required_logpush_account_datasets = []
 
 # Guardrails

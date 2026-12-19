@@ -7,13 +7,15 @@
 #
 # Baseline rules are chosen by name from the catalogue in layers/waf/locals.waf.tf. Only genuinely bespoke logic needs a raw expression.
 
-# The corporate egress ranges. This overrides the empty default in layers/waf/defaults.auto.tfvars, and the baseline admin rules below depend on.
-# anything not listed here is treated as untrusted, although one could argue never trust by just IP :)
+# Corporate egress ranges, overriding the empty default in
+# layers/waf/defaults.auto.tfvars. The baseline admin rules below depend on
+# them: anything not listed here is treated as untrusted.
 waf_trusted_ip_ranges = [
   "198.51.100.0/24",
 ]
 
-# A regulated market example, so this customer geoblocks with its own list. Setting waf_blocked_countries here replaces the platform list in layers/waf/defaults.auto.tfvars entirely; omit it to inherit that list instead.
+# Replaces the platform list in layers/waf/defaults.auto.tfvars entirely; omit
+# it to inherit that list instead.
 waf_blocked_countries = ["CN", "RU", "IR", "KP"]
 
 waf_policies = {
