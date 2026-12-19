@@ -1,9 +1,9 @@
-# Account: account_a - Cloudflare Pages projects. Consumed by the pages layer only.
+# Account: account_a, environment: prod - Cloudflare Pages projects. Consumed by the pages layer only.
 #
 #   terraform -chdir=layers/pages plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/pages.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/pages.tfvars
 #
 # The keys are state addresses, and `name` is the pages.dev subdomain requested.
 # Renaming either destroys the project and every deployment in it.
@@ -12,7 +12,7 @@
 # the CNAME itself, and two layers owning one record fight over it on every apply.
 #
 # Secrets are never written here. List the name under secret_names and put the
-# value in the <account>-plan environment's TF_VAR_PAGES_PROJECT_SECRETS - see
+# value in the <account>-<env>-plan environment's TF_VAR_PAGES_PROJECT_SECRETS - see
 # VARIABLES_AND_SECRETS.md.
 
 pages_projects = {

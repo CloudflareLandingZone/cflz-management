@@ -1,9 +1,9 @@
-# Account: account_a - edge and origin certificates. Consumed by the certificates layer only.
+# Account: account_a, environment: prod - edge and origin certificates. Consumed by the certificates layer only.
 #
 #   terraform -chdir=layers/certificates plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/certificates.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/certificates.tfvars
 #
 # A zone with no entry, and any part of an entry left out, is left exactly as
 # Cloudflare has it. Universal SSL keeps working on every zone not listed here.
@@ -12,7 +12,7 @@
 # which is a paid add-on bought outside Terraform. Without it the apply fails.
 #
 # NO CERTIFICATE OR PRIVATE KEY GOES IN THIS FILE. Custom certificate material
-# is set as the TF_VAR_CUSTOM_CERTIFICATES secret on the <account>-plan
+# is set as the TF_VAR_CUSTOM_CERTIFICATES secret on the <account>-<env>-plan
 # environment and referenced here by key only. An Origin CA CSR may be committed
 # here, because a CSR is public; its private key stays on the origin.
 
@@ -86,7 +86,7 @@ certificates = {
 #
 #   jq -n --rawfile cert www.crt --rawfile key www.key \
 #     '{www_2027: {certificate: $cert, private_key: $key}}' \
-#     | gh secret set TF_VAR_CUSTOM_CERTIFICATES --repo <owner/repo> --env account_a-plan
+#     | gh secret set TF_VAR_CUSTOM_CERTIFICATES --repo <owner/repo> --env account_a-prod-plan
 #
 # www.crt is the leaf followed by its intermediates. Cloudflare does not renew
 # it; replace the material in the secret before expires_on.

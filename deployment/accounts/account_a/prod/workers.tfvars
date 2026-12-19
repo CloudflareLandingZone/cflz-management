@@ -1,11 +1,11 @@
-# Account: account_a - Workers, Workers KV and queues. Consumed by the workers
+# Account: account_a, environment: prod - Workers, Workers KV and queues. Consumed by the workers
 # layer only. D1 databases are declared in d1.tfvars and bound here by key.
 #
 #   terraform -chdir=layers/workers plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/d1.tfvars \
-#     -var-file=../../accounts/account_a/workers.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/d1.tfvars \
+#     -var-file=../../accounts/account_a/prod/workers.tfvars
 #
 # Worker scripts reside in deployment/layers/workers/scripts/ and are referenced by
 # relative path. Secrets are resolved via Cloudflare Secrets Store references.

@@ -1,8 +1,8 @@
-# Account: account_a - Cloudflare AI Gateway. Consumed by the ai_gateway layer only.
+# Account: account_a, environment: prod - Cloudflare AI Gateway. Consumed by the ai_gateway layer only.
 #
 #   terraform -chdir=layers/ai_gateway plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/ai_gateway.tfvars
+#     -var-file=../../accounts/account_a/prod/ai_gateway.tfvars
 #
 # Gateways are account-scoped, not zone-scoped: nothing here has to match a key in
 # zones.tfvars. An application uses a gateway only once its base URL is changed to

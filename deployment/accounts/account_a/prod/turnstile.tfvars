@@ -1,8 +1,8 @@
-# Account: account_a - Cloudflare Turnstile widgets. Consumed by the turnstile layer only.
+# Account: account_a, environment: prod - Cloudflare Turnstile widgets. Consumed by the turnstile layer only.
 #
 #   terraform -chdir=layers/turnstile plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/turnstile.tfvars
+#     -var-file=../../accounts/account_a/prod/turnstile.tfvars
 #
 # Widgets are account-scoped, not zone-scoped. Nothing here has to match a key in
 # zones.tfvars, and the layer never reads that file - Cloudflare treats the hostname

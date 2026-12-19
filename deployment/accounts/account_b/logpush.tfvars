@@ -2,7 +2,6 @@
 #
 #   terraform -chdir=layers/logpush plan \
 #     -var-file=../../accounts/account_b/account.tfvars \
-#     -var-file=../../accounts/account_b/zones.tfvars \
 #     -var-file=../../accounts/account_b/logpush.tfvars
 #
 # See accounts/account_a/logpush.tfvars for the fuller worked example.

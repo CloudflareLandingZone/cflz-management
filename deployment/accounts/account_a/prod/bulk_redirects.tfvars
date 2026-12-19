@@ -1,9 +1,9 @@
-# Account: account_a - Bulk Redirects. Consumed by the bulk_redirects layer only.
+# Account: account_a, environment: prod - Bulk Redirects. Consumed by the bulk_redirects layer only.
 #
 #   terraform -chdir=layers/bulk_redirects plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/bulk_redirects.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/bulk_redirects.tfvars
 #
 # Bulk Redirects match URL redirects at Cloudflare before reaching a Worker or
 # origin - with no invocation, no KV read, and no per-request cost.

@@ -1,9 +1,9 @@
-# Account: account_b - load balancers. Consumed by the load_balancing layer only.
+# Account: account_b, environment: prod - load balancers. Consumed by the load_balancing layer only.
 #
 #   terraform -chdir=layers/load_balancing plan \
 #     -var-file=../../accounts/account_b/account.tfvars \
-#     -var-file=../../accounts/account_b/zones.tfvars \
-#     -var-file=../../accounts/account_b/load_balancing.tfvars
+#     -var-file=../../accounts/account_b/prod/zones.tfvars \
+#     -var-file=../../accounts/account_b/prod/load_balancing.tfvars
 #
 # lb_hostname must sit inside the referenced zone's domain; the layer fails the plan if it does not, rather than letting Cloudflare reject it after the monitor and pool already exist.
 #

@@ -1,11 +1,11 @@
-# Account: account_a - D1 database inventory. Consumed by the d1 layer, which
+# Account: account_a, environment: prod - D1 database inventory. Consumed by the d1 layer, which
 # creates the databases, and by the workers layer, which resolves a binding's
 # d1_database_key to a database by name.
 #
 #   terraform -chdir=layers/d1 plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/d1.tfvars \
-#     -var-file=../../accounts/account_a/tags.tfvars
+#     -var-file=../../accounts/account_a/prod/d1.tfvars \
+#     -var-file=../../accounts/account_a/prod/tags.tfvars
 #
 # Assign d1_databases here and nothing else. A file reaches a layer only when
 # that layer declares every variable in it, so a d1-only setting such as

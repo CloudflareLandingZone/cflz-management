@@ -1,9 +1,9 @@
-# Account: account_a - cache, transform, origin, redirect and config rules. Consumed by the rules layer only.
+# Account: account_a, environment: prod - cache, transform, origin, redirect and config rules. Consumed by the rules layer only.
 #
 #   terraform -chdir=layers/rules plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/rules.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/rules.tfvars
 rule_policies = {
   primary = {
     zone_key = "primary"

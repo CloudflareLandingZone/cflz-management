@@ -1,9 +1,9 @@
-# Account: account_b - zone configuration. Consumed by the zones layer only.
+# Account: account_b, environment: prod - zone configuration. Consumed by the zones layer only.
 #
 #   terraform -chdir=layers/zones plan \
 #     -var-file=../../accounts/account_b/account.tfvars \
-#     -var-file=../../accounts/account_b/zones.tfvars \
-#     -var-file=../../accounts/account_b/zone_config.tfvars
+#     -var-file=../../accounts/account_b/prod/zones.tfvars \
+#     -var-file=../../accounts/account_b/prod/zone_config.tfvars
 #
 # Keys must match zones.tfvars. DNS records do not go here: they belong in
 # dns.tfvars, which the dns layer owns.

@@ -1,9 +1,9 @@
-# Account: account_a - zone configuration. Consumed by the zones layer only.
+# Account: account_a, environment: prod - zone configuration. Consumed by the zones layer only.
 #
 #   terraform -chdir=layers/zones plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/zone_config.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/zone_config.tfvars
 #
 # Keys must match zones.tfvars
 #

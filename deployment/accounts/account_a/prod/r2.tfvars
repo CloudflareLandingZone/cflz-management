@@ -1,9 +1,9 @@
-# Account: account_a - R2 buckets. Consumed by the r2 layer only.
+# Account: account_a, environment: prod - R2 buckets. Consumed by the r2 layer only.
 #
 #   terraform -chdir=layers/r2 plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/r2.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/r2.tfvars
 #
 # The Terraform state bucket does NOT belong here. A layer that manages the
 # bucket its own state lives in can propose destroying it, if you do add... be careful :D

@@ -1,11 +1,11 @@
-# Account: account_b - Cloudflare Tunnel. Consumed by the tunnels layer only.
+# Account: account_b, environment: prod - Cloudflare Tunnel. Consumed by the tunnels layer only.
 #
 #   terraform -chdir=layers/tunnels plan \
 #     -var-file=../../accounts/account_b/account.tfvars \
-#     -var-file=../../accounts/account_b/zones.tfvars \
-#     -var-file=../../accounts/account_b/tunnels.tfvars
+#     -var-file=../../accounts/account_b/prod/zones.tfvars \
+#     -var-file=../../accounts/account_b/prod/tunnels.tfvars
 #
-# See accounts/account_a/tunnels.tfvars for the fuller worked example.
+# See accounts/account_a/prod/tunnels.tfvars for the fuller worked example.
 #
 # A single office tunnel publishing the wiki, which the "Internal Wiki" Access
 # application in zerotrust.tfvars protects, plus a route to the office LAN.

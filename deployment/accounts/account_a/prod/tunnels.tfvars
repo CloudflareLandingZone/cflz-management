@@ -1,9 +1,9 @@
-# Account: account_a - Cloudflare Tunnel. Consumed by the tunnels layer only.
+# Account: account_a, environment: prod - Cloudflare Tunnel. Consumed by the tunnels layer only.
 #
 #   terraform -chdir=layers/tunnels plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/tunnels.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/tunnels.tfvars
 #
 # THE CONNECTOR TOKEN IS NOT IN THIS FILE, IN STATE, OR IN ANY OUTPUT ON PURPOSE.
 #

@@ -1,9 +1,9 @@
-# Account: account_b - WAF policies. Consumed by the waf layer only.
+# Account: account_b, environment: prod - WAF policies. Consumed by the waf layer only.
 #
 #   terraform -chdir=layers/waf plan \
 #     -var-file=../../accounts/account_b/account.tfvars \
-#     -var-file=../../accounts/account_b/zones.tfvars \
-#     -var-file=../../accounts/account_b/waf.tfvars
+#     -var-file=../../accounts/account_b/prod/zones.tfvars \
+#     -var-file=../../accounts/account_b/prod/waf.tfvars
 #
 # Baseline rules are chosen by name from the catalogue in layers/waf/locals.waf.tf. Only genuinely bespoke logic needs a raw expression.
 

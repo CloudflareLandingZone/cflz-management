@@ -1,8 +1,8 @@
-# Account: account_a - DNS configuration.  Consumed by the dns layer only.
+# Account: account_a, environment: prod - DNS configuration.  Consumed by the dns layer only.
 #
 #   terraform -chdir=layers/dns plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/dns.tfvars
+#     -var-file=../../accounts/account_a/prod/dns.tfvars
 #
 # Keys must match zones.tfvars
 #
@@ -34,14 +34,6 @@ dns_config = {
       { name = "@", type = "MX", content = "mx2.example.net", ttl = 3600, priority = 20 },
       { name = "@", type = "TXT", content = "v=spf1 include:example.net -all", ttl = 3600 },
       { name = "_dmarc", type = "TXT", content = "v=DMARC1; p=reject; rua=mailto:dmarc@example.net", ttl = 3600 },
-    ]
-  }
-  test_domain = {
-    dns_records = [
-      { name = "@", type = "A", content = "203.0.113.10", ttl = 1, proxied = true },
-      { name = "www", type = "CNAME", content = "example.net", ttl = 1, proxied = true },
-      { name = "@", type = "MX", content = "mx.example.net", ttl = 3600, priority = 10 },
-      { name = "@", type = "TXT", content = "v=spf1 include:example.net -all", ttl = 3600 },
     ]
   }
 }

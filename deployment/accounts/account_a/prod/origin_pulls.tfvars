@@ -1,9 +1,9 @@
-# Account: account_a - Authenticated Origin Pulls. Consumed by the origin_pulls layer only.
+# Account: account_a, environment: prod - Authenticated Origin Pulls. Consumed by the origin_pulls layer only.
 #
 #   terraform -chdir=layers/origin_pulls plan \
 #     -var-file=../../accounts/account_a/account.tfvars \
-#     -var-file=../../accounts/account_a/zones.tfvars \
-#     -var-file=../../accounts/account_a/origin_pulls.tfvars
+#     -var-file=../../accounts/account_a/prod/zones.tfvars \
+#     -var-file=../../accounts/account_a/prod/origin_pulls.tfvars
 #
 # Authenticated Origin Pulls is mutual TLS between the Cloudflare edge and the
 # origin: the edge presents a client certificate, and an origin configured to
@@ -19,16 +19,13 @@
 # default. On flexible there is no origin TLS connection to authenticate.
 #
 # NO CERTIFICATE OR PRIVATE KEY GOES IN THIS FILE. Certificate material is set
-# as the TF_VAR_ORIGIN_PULL_CERTIFICATES secret on the <account>-plan
+# as the TF_VAR_ORIGIN_PULL_CERTIFICATES secret on the <account>-<env>-plan
 # environment, and referenced here by key only.
 
 origin_pulls = {
   # Zone-wide, on the certificate Cloudflare presents by default.
   primary = {
     enabled = true
-  }
-  test_domain = {
-    enabled = false
   }
 }
 
@@ -41,7 +38,7 @@ origin_pulls = {
 # To use it, generate a client certificate (self-signed is normal here - the
 # origin trusts the certificate itself, not a public CA), then set the secret:
 #
-#   gh secret set TF_VAR_ORIGIN_PULL_CERTIFICATES --repo <owner/repo> --env account_a-plan
+#   gh secret set TF_VAR_ORIGIN_PULL_CERTIFICATES --repo <owner/repo> --env account_a-prod-plan
 #
 # whose value is one JSON object, with the PEM line breaks kept intact:
 #
